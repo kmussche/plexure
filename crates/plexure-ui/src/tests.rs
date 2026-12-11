@@ -1015,7 +1015,9 @@ fn the_log_is_shown_filtered_and_cleared() {
     let second = "12:00:00.000 WARNING  other [compute]: careful";
     harness.get_by_label(first);
     harness.get_by_label(second);
+    harness.get_by_label("Showing all levels from all nodes");
 
+    open_log_settings(&mut harness);
     harness.get_by_label("Info").click();
     steps(&mut harness);
     assert!(harness.query_by_label(first).is_none());
@@ -1029,8 +1031,12 @@ fn the_log_is_shown_filtered_and_cleared() {
     steps(&mut harness);
     harness.get_by_label(first);
     assert!(harness.query_by_label(second).is_none());
+    harness.get_by_label("Showing all levels from all nodes, loggers with “mod”");
 
+    // A click outside closes the popup.
     harness.get_by_label("Clear the log").click();
+    steps(&mut harness);
+    assert!(harness.query_by_label("filter by logger").is_none());
     steps(&mut harness);
     harness.get_by_label("nothing logged");
     assert_eq!(mock.calls(), ["clear logs"]);
@@ -1062,21 +1068,22 @@ fn the_log_follows_the_selected_node_and_its_settings_survive_a_restart() {
         }));
     });
     steps(&mut harness);
-    harness.get_by_label_contains("from compute");
-    harness.get_by_label_contains("from answer");
+    harness.get_by_label_contains("[compute]: from compute");
+    harness.get_by_label_contains("[answer]: from answer");
 
     // Selecting a node narrows the log down to it.
     let compute = harness.state().layout().nodes[0].center();
     click_graph(&mut harness, compute, egui::Modifiers::NONE);
-    harness.get_by_label("node: compute ×");
-    harness.get_by_label_contains("from compute");
-    assert!(harness.query_by_label_contains("from answer").is_none());
+    harness.get_by_label("Showing all levels from compute");
+    harness.get_by_label_contains("[compute]: from compute");
+    assert!(harness.query_by_label_contains("[answer]: from answer").is_none());
 
-    // The chip turns following off, so that everything is shown again.
-    harness.get_by_label("node: compute ×").click();
+    // Without following the selection everything is shown again.
+    open_log_settings(&mut harness);
+    harness.get_by_label("Follow selection").click();
     steps(&mut harness);
-    harness.get_by_label_contains("from answer");
-    assert!(harness.query_by_label("node: compute ×").is_none());
+    harness.get_by_label_contains("[answer]: from answer");
+    harness.get_by_label("Showing all levels from all nodes");
 
     harness.get_by_label("Follow selection").click();
     steps(&mut harness);
@@ -7357,6 +7364,11 @@ fn new_scope(harness: &mut Harness<'static, PlexureApp>) {
 }
 
 /// Opens the Scopes section of the Control tab, if it is not.
+fn open_log_settings(harness: &mut Harness<'static, PlexureApp>) {
+    harness.get_by_label("choose what the log shows").click();
+    steps(harness);
+}
+
 fn open_scopes(harness: &mut Harness<'static, PlexureApp>) {
     if !harness.state().sections.scopes {
         harness.get_by_label_contains("Scopes").click();

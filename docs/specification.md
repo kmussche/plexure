@@ -1201,17 +1201,23 @@ would get without it (and `logging.basicConfig` works), and what is printed to t
 terminal does not change. Records of processes the script starts are not shown, nor is
 what is printed.
 
+The bar has "🗑 Clear", a ⚙ button and a sentence saying which records are shown, such as
+"Showing Warning and above from solve and upstream in this scope" (cut off in a narrow tab,
+with all of it on hover).
+
 - "🗑 Clear" empties the log, for all browser tabs.
+- The ⚙ button opens a popup with what chooses the records. It stays open while they are
+  used and closes on a click outside it.
 - "Debug", "Info", "Warning", "Error" and "Critical" show and hide the records of that
   level (other levels count as the one below them).
 - "filter by logger" shows only loggers whose name contains the text, whatever the case.
   A logger named after the script (`getLogger(__name__)`) has the file's name without
   `.py`.
 - **Follow selection** (on at first): while the primary of the selection in the graph is a
-  node, only its records are shown, and the bar has a chip `node: solve ×`. Records outside
-  any node (import, the worker itself) are not shown then. A selected parameter or table
-  filters nothing, nor does an empty selection. The × (or unticking the box) turns following
-  off, so that everything is shown whatever is clicked, until it is ticked again.
+  node, only its records are shown, and the sentence names it. Records outside any node
+  (import, the worker itself) are not shown then. A selected parameter or table filters
+  nothing, nor does an empty selection. Unticking the box turns following off, so that
+  everything is shown whatever is clicked, until it is ticked again.
   - "upstream" also shows the records of the nodes it depends on (data dependencies).
   - "this scope" shows only the records of the runs the selected scope shows now for those
     nodes, so that a run two scopes share counts for both. Records of a run which failed or

@@ -2,8 +2,10 @@
 //! logger.
 
 use crate::PlexureApp;
+use crate::icons;
 use crate::records::{Records, Update};
-use egui::{RichText, Ui};
+use egui::containers::menu::{MenuButton, MenuConfig};
+use egui::{PopupCloseBehavior, RichText, Ui};
 use plexure_core::UiAction;
 use plexure_core::{LogRecord, MAX_LOG_ENTRIES, NodeState};
 type RunId = plexure_core::protocol::RunId;
@@ -162,27 +164,87 @@ impl Log {
     }
 }
 
-/// The chip of the node followed and the settings of how the log follows.
-fn node_filter(app: &mut PlexureApp, ui: &mut Ui) {
-    ui.checkbox(&mut app.log.filter.follow, "Follow selection")
-        .on_hover_text("Show only the records of the node selected in the graph");
-    let name = app.followed_node_name();
-    let wanted = app.narrowed_log().is_some();
-    let filter = &mut app.log.filter;
-    if let (Some(name), true) = (name, filter.follow) {
-        let chip = ui
-            .button(format!("node: {name} ×"))
-            .on_hover_text("Show the records of every node");
-        if chip.clicked() {
-            filter.follow = false;
+/// The sentence in the bar saying which records are shown: `node` is the one
+/// followed, if one narrows the records down.
+fn summary(filter: &LogFilter, node: Option<&str>) -> String {
+    let shown: Vec<&str> = (Level::ALL.iter())
+        .filter(|(level, _)| !filter.hidden.contains(level))
+        .map(|&(_, name)| name)
+        .collect();
+    let all = Level::ALL.len();
+    // Whether those shown are the worst ones, with none left out between them.
+    let worst = Level::ALL[all - shown.len()..].iter().map(|l| l.1).eq(shown.iter().copied());
+    let levels = match shown.as_slice() {
+        [] => "no levels".to_owned(),
+        _ if shown.len() == all => "all levels".to_owned(),
+        [first, _, ..] if worst => format!("{first} and above"),
+        [only] => format!("{only} only"),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    };
+    let mut text = format!("Showing {levels} from ");
+    match node {
+        Some(node) => {
+            text += node;
+            if filter.upstream {
+                text += " and upstream";
+            }
+            if filter.in_scope {
+                text += " in this scope";
+            }
+        }
+        None => text += "all nodes",
+    }
+    if !filter.logger.trim().is_empty() {
+        text += &format!(", loggers with “{}”", filter.logger.trim());
+    }
+    text
+}
+
+/// What chooses the records, in the popup of the bar's button.
+fn settings(app: &mut PlexureApp, ui: &mut Ui) {
+    ui.label("Levels:");
+    for (level, name) in Level::ALL {
+        let mut shown = !app.log.filter.hidden.contains(&level);
+        if ui.checkbox(&mut shown, name).changed() {
+            if shown {
+                app.log.filter.hidden.remove(&level);
+            } else {
+                app.log.filter.hidden.insert(level);
+            }
+            ui.ctx().request_repaint();
         }
     }
+    ui.separator();
+    let filter = egui::TextEdit::singleline(&mut app.log.filter.logger)
+        .hint_text("filter by logger")
+        .desired_width(150.0);
+    ui.add(filter).widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::TextInput, true, "filter by logger")
+    });
+    ui.separator();
+    ui.checkbox(&mut app.log.filter.follow, "Follow selection")
+        .on_hover_text("Show only the records of the node selected in the graph");
+    let wanted = app.narrowed_log().is_some();
+    let filter = &mut app.log.filter;
     ui.add_enabled_ui(wanted, |ui| {
         ui.checkbox(&mut filter.upstream, "upstream")
             .on_hover_text("Also the records of the nodes it depends on");
         ui.checkbox(&mut filter.in_scope, "this scope")
             .on_hover_text("Only the records of the runs the selected scope shows");
     });
+}
+
+fn settings_button(app: &mut PlexureApp, ui: &mut Ui) {
+    // Open while several things are chosen.
+    let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+    let button = egui::Button::new(icons::SETTINGS);
+    let (button, _) = MenuButton::from_button(button)
+        .config(config)
+        .ui(ui, |ui| settings(app, ui));
+    button.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, "choose what the log shows")
+    });
+    button.on_hover_text("Choose what is shown");
 }
 
 /// A line as shown: the first one of a record says when, how bad and from where.
@@ -201,7 +263,7 @@ fn text(record: &LogRecord, line: usize, message: &str) -> String {
 }
 
 pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         let clear = ui.button("🗑 Clear");
         clear.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear the log"));
         if clear.clicked() {
@@ -210,30 +272,11 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
                 backend.send(ui.ctx(), UiAction::ClearLogs);
             }
         }
-        ui.separator();
-        for (level, name) in Level::ALL {
-            let shown = !app.log.filter.hidden.contains(&level);
-            let button = ui
-                .selectable_label(shown, name)
-                .on_hover_text("Show or hide records of this level");
-            if button.clicked() {
-                if shown {
-                    app.log.filter.hidden.insert(level);
-                } else {
-                    app.log.filter.hidden.remove(&level);
-                }
-                ui.ctx().request_repaint();
-            }
-        }
-        ui.separator();
-        let filter = egui::TextEdit::singleline(&mut app.log.filter.logger)
-            .hint_text("filter by logger")
-            .desired_width(150.0);
-        ui.add(filter).widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::TextInput, true, "filter by logger")
-        });
-        ui.separator();
-        node_filter(app, ui);
+        settings_button(app, ui);
+        let node = app.narrowed_log().and_then(|_| app.followed_node_name());
+        let text = summary(&app.log.filter, node.as_deref());
+        // Cut off in a narrow tab, with all of it on hover.
+        ui.add(egui::Label::new(text).truncate());
     });
     ui.separator();
     let narrowed = app.narrowed_log();
@@ -379,5 +422,28 @@ mod tests {
         // With the scope the runs it shows.
         let scoped = narrowed(&["solve", "load"], Some(&[1, 3]));
         assert_eq!(lines(Some(&scoped)), ["load 1", "solve 3"]);
+    }
+
+    #[test]
+    fn the_sentence_says_what_is_shown() {
+        let mut filter = LogFilter::default();
+        assert_eq!(summary(&filter, None), "Showing all levels from all nodes");
+        filter.hidden = [Level::Debug, Level::Info].into();
+        filter.logger = " model ".into();
+        assert_eq!(
+            summary(&filter, None),
+            "Showing Warning and above from all nodes, loggers with “model”"
+        );
+        filter.logger.clear();
+        (filter.upstream, filter.in_scope) = (true, true);
+        filter.hidden = [Level::Info, Level::Warning, Level::Critical].into();
+        assert_eq!(
+            summary(&filter, Some("solve")),
+            "Showing Debug and Error from solve and upstream in this scope"
+        );
+        filter.hidden = Level::ALL.iter().map(|l| l.0).filter(|&l| l != Level::Error).collect();
+        assert_eq!(summary(&filter, None), "Showing Error only from all nodes");
+        filter.hidden = Level::ALL.iter().map(|l| l.0).collect();
+        assert_eq!(summary(&filter, None), "Showing no levels from all nodes");
     }
 }
