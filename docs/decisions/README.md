@@ -71,8 +71,17 @@ with what changed while building them, are recorded here.
 | [0028](0028-a-capped-queue-of-runs-ordered-by-what-is-in-front.md) | A capped queue of runs, ordered by what is in front |
 | [0029](0029-the-graph-is-laid-out-in-layers-and-places-are-kept.md) | The graph is laid out in layers; the place of every box is kept |
 | [0030](0030-several-boxes-are-selected-moved-and-reset-together-and-the-layout-can-be-locked.md) | Several boxes are selected, moved and reset together, and the layout can be locked |
-| [0031](0031-scopes-are-a-tree-of-values-owned-by-the-session-and-tabs-are-leaves.md) | Scopes are a tree of values owned by the session, and tabs are leaves (replaces 0013, parts of 0009, 0011, 0024) |
-| [0032](0032-control-is-one-tab-with-scopes-parameters-and-nodes.md) | Control is one tab with Scopes, Parameters and Nodes |
+| [0031](0031-scopes-are-a-tree-of-values-owned-by-the-session-and-tabs-are-leaves.md) | Scopes are a tree of values owned by the session, and tabs are leaves (replaces 0013, parts of 0009, 0011, 0024; paths and "↺" replaced by 0043, 0044) |
+| [0032](0032-control-is-one-tab-with-scopes-parameters-and-nodes.md) | Control is one tab with Scopes, Parameters and Nodes (tabs in the tree replaced by 0042) |
 | [0033](0033-jobs-are-declared-in-code-by-a-call-identified-by-name-with-problems-on-the-job.md) | Jobs are declared in code by a call, identified by name, with problems on the job |
 | [0034](0034-one-in-app-picker-of-our-own-for-every-path.md) | One in-app picker of our own for every path |
 | [0035](0035-debug-display-is-turned-on-in-a-scope-and-holds-below-it.md) | Debug display is turned on in a scope and holds below it (replaces the main-scope part of 0031) |
+| [0036](0036-gstreamer-enums-in-both-shapes-and-errors-stay-local.md) | GStreamer enumerations are read in both shapes, and an error stays where it is |
+| [0037](0037-resizing-the-graph-tab-keeps-zoom-and-top-left.md) | Resizing the Graph tab keeps the zoom and the top-left corner |
+| [0038](0038-an-export-of-a-tab-is-a-job-of-the-tabs-scope.md) | An export of a tab is a job of the tab's scope, not of the tab |
+| [0039](0039-the-log-follows-the-selection-and-records-carry-their-run.md) | The Logging tab follows the selected node, and records carry their run |
+| [0040](0040-plexure-parameters-is-the-parameter-set-of-the-run.md) | `plexure.Parameters` is the parameter set of the run |
+| [0041](0041-a-default-of-a-dict-of-choices-may-be-its-key.md) | The default of a dict of choices may be its label, and a label wins |
+| [0042](0042-the-scopes-tree-has-only-scopes-and-tabs-have-a-section.md) | The Scopes tree has only scopes, and tabs have a section of their own |
+| [0043](0043-scope-paths-have-no-leading-slash.md) | Scope paths are written without a leading slash |
+| [0044](0044-a-box-before-each-parameter-says-whether-the-scope-sets-it.md) | A box before each parameter says whether the scope sets it |

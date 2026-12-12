@@ -31,41 +31,6 @@ While a set is underway, this file has its table (here its one example row):
 |---|------|------|-------|--------|
 | 01 | [Title](01-short-name.md) | S, M or L | – | ready |
 
-The set underway (drafts, to be refined one by one, hence `hold`; ordered by priority: bugs
-first, the most complex first, and after what a plan needs, which is not always
-simple-to-complex):
-
-Refinement with the maintainer, plan by plan in order: 01–21 are refined (decisions
-agreed, still `hold` until the maintainer marks them `ready`); 16–21 and other UI
-details were settled by convention, as the maintainer asked. The concept of scopes was
-then reworked with the maintainer (a tree of directories of values owned by the session,
-tabs as leaves): plan 08 has it, and 09, 10, 11, 13, 14 and 15 follow it.
-
-| # | Plan | Size | Needs | Status |
-|---|------|------|-------|--------|
-| 01 | [Nodes sometimes never finish computing](01-computation-hangs.md) | L | – | partial |
-| 02 | [GStreamer: properties show up, pipeline control follows the pipeline](02-gstreamer-enum-and-pipeline-control.md) | M | – | partial |
-| 03 | [The Statistics tab uses the table machinery](03-statistics-on-the-table-machinery.md) | M | – | done |
-| 04 | [The graph keeps its top-left corner when the tab is resized](04-graph-zoom-is-top-left-fixed.md) | S | – | done |
-| 05 | [At most a few runs at once, what is visible first](05-visible-results-first.md) | M | 01 | done |
-| 06 | [A better graph layout](06-graph-layout.md) | L | – | done |
-| 07 | [Graph editing: lock, multi-select](07-graph-editing.md) | M | 06 | done |
-| 08 | [Scopes: a tree of directories of values, owned by the session; tabs are leaves](08-scope-tree.md) | L | – | done |
-| 09 | [A Control tab with Scopes, Parameters and Nodes](09-control-tab.md) | M | 08 | done |
-| 10 | [The recompute button on every result tab](10-recompute-button-on-every-tab.md) | S | 08 | done |
-| 11 | [Jobs and exporters defined in code](11-jobs-in-code.md) | L | 08 | done |
-| 12 | [One better file and folder picker](12-file-selectors.md) | L | – | done |
-| 13 | [Exports: picking the file, placeholders to click, the full path previewed](13-export-dialog-simplified.md) | M | 08, 11, 12 | done |
-| 14 | [Debug display per node in a scope, a row per display in Nodes](14-debug-displays-in-scopes.md) | M | 08, 09 | done |
-| 15 | [The Logging tab follows the selected node and scope](15-log-filter.md) | M | 07, 08, 09 | done |
-| 16 | [`plexure.Parameters`: the values of all parameters a node depends on](16-parameters-type.md) | S | – | done |
-| 17 | [An option to hide the data types in table headers](17-hide-column-types.md) | S | 03 | done |
-| 18 | [Jobs and Database open in the bottom area](18-panels-open-at-the-bottom.md) | S | – | done |
-| 19 | [Files: the shutdown button in front of each file](19-files-off-button.md) | S | – | done |
-| 20 | [Files: modules sorted and grouped](20-files-modules-grouped.md) | S | – | done |
-| 21 | [Choice dict: default by key](21-choice-dictionary-default-by-key.md) | S | – | done |
-| 22 | [A Tabs section in Control](22-tabs-section.md) | S | 09 | done |
-
 Status is one of `ready`, `done`, `hold` (do not start). The set is built on one branch,
 `feat/plans-NAME`, with one pull request; its number goes here when it is opened. The
 maintainer reviews and tests everything at the end; plans already merged (with a
