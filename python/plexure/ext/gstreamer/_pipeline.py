@@ -742,14 +742,14 @@ def _value_text(value: Any) -> str | None:
 
 
 def _enum_nicks(enum_class: Any) -> list[str] | None:
-    """The nicks of an enumeration. Depending on PyGObject, a property's
-    ``enum_class`` is a Python enum class (iterable, with ``__enum_values__``) or
-    the struct ``GObject.EnumClass`` (``values`` and ``n_values``)."""
+    """The nicks of an enumeration. What a property's ``enum_class`` is depends on
+    PyGObject: a Python enum class (iterable; before 3.50 not, but with
+    ``__enum_values__``), or from 3.50 on up to 3.54 the C struct
+    ``GObject.EnumClass``."""
     if enum_class is None:
         return None
-    if hasattr(enum_class, "values") and hasattr(enum_class, "n_values"):
-        members = list(enum_class.values)[: enum_class.n_values]
-        return [member.value_nick for member in members]
+    if hasattr(enum_class, "g_type_class"):
+        return _struct_nicks(enum_class)
     try:
         return [member.value_nick for member in enum_class]
     except TypeError:
@@ -760,14 +760,29 @@ def _enum_nicks(enum_class: Any) -> list[str] | None:
     return None
 
 
+def _struct_nicks(enum_class: Any) -> list[str] | None:
+    """The nicks of the C struct of an enumeration. Its ``values`` is a C array of
+    which PyGObject gives the first entry only, so they are asked for by number."""
+    GObject = _repository("GObject")
+    low, high = enum_class.minimum, enum_class.maximum
+    if high - low >= 1 << 16:  # Too sparse to try every number: entered as text.
+        return None
+    values = (GObject.enum_get_value(enum_class, n) for n in range(low, high + 1))
+    return [value.value_nick for value in values if value is not None]
+
+
 def _kind(spec: Any) -> tuple[str, list[str]]:
     """How a property is entered, and its choices."""
     GObject = _repository("GObject")
     if spec.value_type == GObject.TYPE_BOOLEAN:
         return "bool", []
     if GObject.type_is_a(spec.value_type, GObject.TYPE_ENUM):
-        choices = _enum_nicks(getattr(spec, "enum_class", None))
-        if choices is not None:
+        # The class of the values, which PyGObject has once it gave one, has all
+        # of them, however sparse; before that there is what the spec says.
+        choices = _enum_nicks(spec.value_type.pytype) or _enum_nicks(
+            getattr(spec, "enum_class", None)
+        )
+        if choices:
             return "choice", choices
     return "text", []
 

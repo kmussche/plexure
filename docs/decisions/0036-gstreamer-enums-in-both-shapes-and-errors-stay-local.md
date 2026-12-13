@@ -1,6 +1,6 @@
 # 0036 GStreamer enumerations are read in both shapes, and an error stays where it is
 
-- Status: accepted
+- Status: replaced by 0045
 - Date: 2026-12-09
 - Commit: fix: gstreamer enum properties take both shapes of enum_class, one failing property spoils only itself, and the outline shows a failed query
 

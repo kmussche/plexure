@@ -763,24 +763,46 @@ class _Spec:
         self.value_type = value_type
 
 
-def test_enumeration_choices_of_both_shapes_of_enum_class():
+def test_enumeration_choices_of_the_struct_older_pygobject_gives():
+    gi = pytest.importorskip("gi")
+    gi.require_version("Gst", "1.0")
+    from gi.repository import GObject, Gst  # pyright: ignore[reportAttributeAccessIssue]
+
+    from plexure.ext.gstreamer import _pipeline
+
+    Gst.init(None)
+    element = Gst.ElementFactory.make("videotestsrc")
+    assert element is not None
+    spec = element.find_property("pattern")
+    # The real struct: what PyGObject 3.50 to 3.54 gives as `enum_class`, and
+    # later ones only underneath the override which makes a Python class of it.
+    struct = spec.enum_class
+    if not hasattr(struct, "g_type_class"):
+        struct = super(type(spec), spec).enum_class  # pyright: ignore[reportAttributeAccessIssue]
+    assert hasattr(struct, "g_type_class")
+
+    nicks = _pipeline._enum_nicks(struct)
+    assert nicks is not None
+    assert nicks[:3] == ["smpte", "snow", "black"]
+    assert len(nicks) == struct.n_values
+    kind = _pipeline._kind(_Spec(struct, GObject.TYPE_ENUM))
+    assert kind == ("choice", nicks)
+    assert kind == _pipeline._kind(spec)
+    # A value was read, so the class of the values is there and is enough.
+    element.get_property("pattern")
+    assert _pipeline._kind(_Spec(None, spec.value_type)) == kind
+
+
+def test_enumeration_choices_of_an_enum_class_which_is_not_iterable():
     gi = pytest.importorskip("gi")
     gi.require_version("GObject", "2.0")
     from gi.repository import GObject  # pyright: ignore[reportAttributeAccessIssue]
 
     from plexure.ext.gstreamer import _pipeline
 
-    class Struct:
-        """Shaped like the struct `GObject.EnumClass`."""
-
-        def __init__(self):
-            self.values = [_Nick("a"), _Nick("b"), _Nick("beyond")]
-            self.n_values = 2
-
-    kind = _pipeline._kind(_Spec(Struct(), GObject.TYPE_ENUM))
-    assert kind == ("choice", ["a", "b"])
-
     class Members:
+        """Shaped like the classes of PyGObject before 3.50."""
+
         def __init__(self):
             self.__enum_values__ = {0: _Nick("x"), 1: _Nick("y")}
 

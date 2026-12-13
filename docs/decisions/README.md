@@ -85,3 +85,4 @@ with what changed while building them, are recorded here.
 | [0042](0042-the-scopes-tree-has-only-scopes-and-tabs-have-a-section.md) | The Scopes tree has only scopes, and tabs have a section of their own |
 | [0043](0043-scope-paths-have-no-leading-slash.md) | Scope paths are written without a leading slash |
 | [0044](0044-a-box-before-each-parameter-says-whether-the-scope-sets-it.md) | A box before each parameter says whether the scope sets it |
+| [0045](0045-gstreamer-enum-choices-from-the-class-of-the-values-or-the-struct.md) | Enumeration choices come from the class of the values, else the struct |
