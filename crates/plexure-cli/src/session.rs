@@ -5,6 +5,7 @@ use crate::export;
 use crate::results_db;
 use crate::source::{Fingerprint, Source};
 use crate::stats::{self, Gpu};
+use plexure_core::Lane;
 use plexure_core::command::{
     self, Answer, Assignment, JobAction, NodeCommand, ScopeAction, ScopeReport,
 };
@@ -12,17 +13,20 @@ use plexure_core::database::{
     DatabaseQuery, DatabaseReply, Inventory, Shown, TableAction, TableChange,
 };
 use plexure_core::driver::{self, Asked, Driver, Handled};
+use plexure_core::job::{
+    Axis, CONFIRM_ABOVE, CodeJob, ExportTask, Held, Rendered, Written, parse_template,
+};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
-use plexure_core::job::{Axis, CONFIRM_ABOVE, CodeJob, ExportTask, Held, Rendered, Written, parse_template};
 use plexure_core::{
-    ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, DEFAULT_MAX_RUNS, DataReply, Demand, DirQuery,
-    DocQuery, Engine, FileDoc, FileReply, FrameData, Graph, ImageData,
-    ImageQuery, InteractQuery, Listing, LogBatch, LogBuffer, LogRecord, Outcome, NodeAction, NodeState, OpenSession,
-    Page, PageQuery, ParamKey, PathListing, PathQuery, Place, PluginAllData, PluginAllQuery,
-    PluginData, PluginQuery, PyodideMode, ROOT_CONTEXT, RecentValues, Restore, RunBatch, RunBuffer,
-    ContextSnapshot, RunContext, RunRecord, SavedScopes, SavedSelection, ScopeId, ScopeTree, Search, SearchQuery, SelectRow, SessionMemory, Snapshot,
-    Stats, Storing, Job, JobId, JobStatus, Jobs, UiAction, UiQuery, UiReply, Unselect,
-    ValueData, ValueQuery, doc, file_key, files, search,
+    ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, ContextSnapshot,
+    DEFAULT_MAX_RUNS, DataReply, Demand, DirQuery, DocQuery, Engine, FileDoc, FileReply, FrameData,
+    Graph, ImageData, ImageQuery, InteractQuery, Job, JobId, JobStatus, Jobs, Listing, LogBatch,
+    LogBuffer, LogRecord, NodeAction, NodeState, OpenSession, Outcome, Page, PageQuery, ParamKey,
+    PathListing, PathQuery, Place, PluginAllData, PluginAllQuery, PluginData, PluginQuery,
+    PyodideMode, ROOT_CONTEXT, RecentValues, Restore, RunBatch, RunBuffer, RunContext, RunRecord,
+    SavedScopes, SavedSelection, ScopeId, ScopeTree, Search, SearchQuery, SelectRow, SessionMemory,
+    Snapshot, Stats, Storing, UiAction, UiQuery, UiReply, Unselect, ValueData, ValueQuery, doc,
+    file_key, files, search,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -79,6 +83,9 @@ struct Computed {
     driver: Driver<Token>,
     /// `None` if it exited.
     worker: Option<Worker>,
+    /// The workers nodes name (see [`plexure_core::Node::worker`]), each started
+    /// when a run is first for it.
+    workers: BTreeMap<String, Worker>,
     graph_version: u64,
     /// What browsers need to compute the browser nodes of the graph.
     browser: Option<Box<BrowserSources>>,
@@ -147,6 +154,9 @@ impl Computed {
         contexts.set_again(engine, kept);
         jobs.set_graph(engine);
         self.apply_scope_demands();
+        // Those of the old graph go with their imports.
+        self.workers.clear();
+        self.driver.reset_workers();
     }
 
     /// The context of the scope a path of the command line names, made if it
@@ -208,7 +218,9 @@ impl Computed {
             return;
         }
         self.saved_scopes = tree.clone();
-        let saved = self.location().and_then(|l| results_db::save_scopes(&l, &tree));
+        let saved = self
+            .location()
+            .and_then(|l| results_db::save_scopes(&l, &tree));
         if let Err(why) = saved {
             eprintln!("error: the scopes cannot be saved: {why}");
         }
@@ -286,23 +298,69 @@ impl Computed {
             context if context == main => RunContext::Root,
             _ => RunContext::Other,
         };
-        let mut ended = self.driver.ended_marked(
-            now,
-            |context| jobs.label(context).map(str::to_owned),
-            place,
-        );
+        let mut ended =
+            self.driver
+                .ended_marked(now, |context| jobs.label(context).map(str::to_owned), place);
         for run in &mut ended {
             run.started = time_of_day(run.duration_secs);
         }
         ended
     }
 
-    /// Sends what the engine wants.
-    fn send(&mut self, now: f64) {
-        for request in self.driver.take_requests(now) {
-            if let Some(worker) = &self.worker {
-                let _ = worker.requests.send(request);
+    /// Sends what the engine wants. `start` starts a worker for a file, for
+    /// the named ones, which run nothing before they are wanted.
+    fn send(&mut self, now: f64, start: &mut Start<'_>) {
+        let mut failed: Vec<(String, String)> = Vec::new();
+        for (lane, request) in self.driver.take_routed(now) {
+            if let Some(name) = &lane
+                && self.worker.is_some()
+                && !self.workers.contains_key(name)
+                && matches!(
+                    request,
+                    Request::Run { .. } | Request::Load { .. } | Request::Import { .. }
+                )
+                && !failed.iter().any(|(n, _)| n == name)
+                && let Some(source) = &self.source
+            {
+                match start(source) {
+                    Ok(worker) => {
+                        self.workers.insert(name.clone(), worker);
+                    }
+                    Err(error) => failed.push((name.clone(), error.to_string())),
+                }
             }
+            if let Some(requests) = self.sender(&lane) {
+                let _ = requests.send(request);
+            }
+        }
+        for (name, error) in failed {
+            let message = format!("cannot start the worker `{name}`: {error}");
+            eprintln!("error: {message}");
+            self.lose_worker(&name, message.clone(), message);
+        }
+    }
+
+    /// Where requests for the worker of `lane` go, if it runs.
+    fn sender(&self, lane: &Lane) -> Option<Sender<Request>> {
+        let worker = match lane {
+            None => self.worker.as_ref(),
+            Some(name) => self.workers.get(name),
+        };
+        worker.map(|w| w.requests.clone())
+    }
+
+    /// The name of the named worker with this id.
+    fn named(&self, id: u64) -> Option<String> {
+        let found = self.workers.iter().find(|(_, w)| w.id == id);
+        found.map(|(name, _)| name.clone())
+    }
+
+    /// Ends the named worker `name` and fails what it had.
+    fn lose_worker(&mut self, name: &str, message: String, details: String) {
+        self.workers.remove(name);
+        let failure = Failure { message, details };
+        for (answer, token) in self.driver.worker_lost(name, failure) {
+            token(answer);
         }
     }
 
@@ -316,6 +374,18 @@ impl Computed {
 
 /// What delivers the answer to a query of the worker.
 type Token = Box<dyn FnOnce(driver::Answer) + Send>;
+
+/// The processes of the session of a file: its name, all of them, and those of
+/// the named workers.
+type FilePids = (String, Vec<u32>, Vec<(String, u32)>);
+
+/// Starts a worker for the file of a source, see [`Computed::send`].
+type Start<'a> = dyn FnMut(&Source) -> std::io::Result<Worker> + 'a;
+
+/// For whoever sends nothing which would start a worker.
+fn no_start(_: &Source) -> std::io::Result<Worker> {
+    Err(std::io::Error::other("the session is ending"))
+}
 
 /// Why queries of a worker which is gone fail.
 const GONE: &str = "this result is no longer available";
@@ -993,7 +1063,7 @@ impl Session {
         if !computed.engine_mut().cancel_all() {
             return;
         }
-        computed.send(state.now());
+        computed.send(state.now(), &mut no_start);
         state.retiring.push(computed);
         let inner = self.inner.clone();
         std::thread::spawn(move || {
@@ -1018,7 +1088,7 @@ impl Session {
         let parked = parked.values_mut().map(|p| &mut p.computed);
         for computed in std::iter::once(shown).chain(parked) {
             computed.engine_mut().cancel_all();
-            computed.send(now);
+            computed.send(now, &mut no_start);
         }
         let _state = self
             .inner
@@ -1206,7 +1276,10 @@ impl Session {
         // Jobs with no scope of their own are in the main one.
         let jobs = state.shown.jobs.using(id, state.shown.scopes.main_scope());
         let result = state.shown.edit_scopes(|scopes, contexts, engine| {
-            let parent = scopes.get(id).ok_or(format!("there is no scope {id}"))?.parent;
+            let parent = scopes
+                .get(id)
+                .ok_or(format!("there is no scope {id}"))?
+                .parent;
             // The tree forgets the main scope with it.
             let main = scopes.main_scope().filter(|&main| main != id);
             scopes.delete(id, &jobs)?;
@@ -1328,7 +1401,10 @@ impl Session {
             return Err(IN_THE_CODE.to_owned());
         }
         let Computed { driver, jobs, .. } = &mut state.shown;
-        let automatic = jobs.statuses().iter().any(|s| s.job.id == id && s.job.automatic);
+        let automatic = jobs
+            .statuses()
+            .iter()
+            .any(|s| s.job.id == id && s.job.automatic);
         let cancelled = jobs.cancel(driver.engine_mut(), id);
         self.inner.publish(&mut state);
         if automatic {
@@ -1367,7 +1443,12 @@ impl Session {
         let started = jobs.start_as(driver.engine(), job, confined);
         if let Ok(id) = started {
             // It keeps what its scope has now, whatever it has later.
-            let Computed { driver, scopes, jobs, .. } = &mut state.shown;
+            let Computed {
+                driver,
+                scopes,
+                jobs,
+                ..
+            } = &mut state.shown;
             scopes.pull(driver.engine());
             if let Some(scope) = scope.or(scopes.main_scope()) {
                 jobs.keep_values(id, scopes.effective(scope));
@@ -1385,7 +1466,12 @@ impl Session {
         let mut state = self.lock();
         // Else nothing with parameters would run.
         state.release();
-        let found = state.shown.jobs.statuses().into_iter().find(|s| s.job.id == id);
+        let found = state
+            .shown
+            .jobs
+            .statuses()
+            .into_iter()
+            .find(|s| s.job.id == id);
         let Some(found) = found else {
             return Err(vec![format!("there is no job {id}")]);
         };
@@ -1394,13 +1480,21 @@ impl Session {
         }
         // The jobs of the code run in the main scope, which is made if it is gone.
         if found.job.from_code {
-            state.shown.scope_context(None, true).map_err(|why| vec![why])?;
+            state
+                .shown
+                .scope_context(None, true)
+                .map_err(|why| vec![why])?;
         }
         let Computed { driver, jobs, .. } = &mut state.shown;
         jobs.run(driver.engine_mut(), id, confined)?;
         if !found.job.automatic {
             // It keeps what its scope has now, whatever it has later.
-            let Computed { driver, scopes, jobs, .. } = &mut state.shown;
+            let Computed {
+                driver,
+                scopes,
+                jobs,
+                ..
+            } = &mut state.shown;
             scopes.pull(driver.engine());
             if let Some(scope) = found.job.scope.or(scopes.main_scope()) {
                 jobs.keep_values(id, scopes.effective(scope));
@@ -1484,7 +1578,14 @@ impl Session {
                     .map_err(|problems| problems.join("\n"))?;
             }
             JobAction::Pause { id } | JobAction::Resume { id } => {
-                if !self.lock().shown.jobs.statuses().iter().any(|s| s.job.id == *id) {
+                if !self
+                    .lock()
+                    .shown
+                    .jobs
+                    .statuses()
+                    .iter()
+                    .any(|s| s.job.id == *id)
+                {
                     return Err(format!("there is no job {id}"));
                 }
                 self.pause_job(*id, matches!(action, JobAction::Pause { .. }));
@@ -1884,6 +1985,7 @@ impl Session {
         let mut state = self.lock();
         state.loading = None;
         state.shown.worker = None;
+        state.shown.workers.clear();
         state.parked.clear();
         state.retiring.clear();
     }
@@ -1965,7 +2067,7 @@ impl Session {
         if !columns.is_empty() {
             let mut state = self.lock();
             let shown = &mut state.shown;
-            let worker = shown.worker.as_ref().map(|w| w.requests.clone());
+            let worker = shown.sender(&shown.driver.lane_of_run(action.row.run));
             shown
                 .driver
                 .ask_row_in(action.row, context, columns, |request| {
@@ -2310,7 +2412,7 @@ impl Session {
         computeds.retain(|(_, c)| c.worker.is_some() && c.path().is_some());
         let gathered = Arc::new(Mutex::new(Gathered {
             files: Vec::new(),
-            waiting: computeds.len(),
+            waiting: computeds.iter().map(|(_, c)| 1 + c.workers.len()).sum(),
             reply: Some(Box::new(reply)),
             query: query.clone(),
         }));
@@ -2329,40 +2431,54 @@ impl Session {
                 .iter()
                 .map(|n| n.name.clone())
                 .collect();
-            let payload = match &query.target {
-                Some((named, payload)) if *named == file => payload.clone(),
-                _ => query.payload.clone(),
-            };
-            let gathered = gathered.clone();
-            let answer = move |content: Result<serde_json::Value, String>| {
-                let mut gathered = gathered.lock().unwrap_or_else(|e| e.into_inner());
-                gathered.files.push(FileReply {
-                    file,
-                    shown: is_shown,
-                    nodes,
-                    content,
+            // Each of its workers has pipelines and the like of its own.
+            let named = computed.workers.keys().cloned().map(Some);
+            let lanes: Vec<Lane> = std::iter::once(None).chain(named).collect();
+            for lane in lanes {
+                let payload = match &query.target {
+                    // Of the worker which has the run it is about.
+                    Some((named, payload))
+                        if *named == file
+                            && lane
+                                == (payload.get("run").and_then(serde_json::Value::as_u64))
+                                    .and_then(|run| computed.driver.lane_of_run(run)) =>
+                    {
+                        payload.clone()
+                    }
+                    _ => query.payload.clone(),
+                };
+                let gathered = gathered.clone();
+                let (file, nodes) = (file.clone(), nodes.clone());
+                let answer = move |content: Result<serde_json::Value, String>| {
+                    let mut gathered = gathered.lock().unwrap_or_else(|e| e.into_inner());
+                    gathered.files.push(FileReply {
+                        file,
+                        shown: is_shown,
+                        nodes,
+                        content,
+                    });
+                    gathered.waiting -= 1;
+                    if gathered.waiting == 0 {
+                        gathered.finish();
+                    }
+                };
+                let token: Token = Box::new(move |answer_of| {
+                    if let driver::Answer::PluginFile(content) = answer_of {
+                        answer(content);
+                    }
                 });
-                gathered.waiting -= 1;
-                if gathered.waiting == 0 {
-                    gathered.finish();
+                let asked = Asked::PluginFile(PluginQuery {
+                    plugin: query.plugin.clone(),
+                    op: query.op.clone(),
+                    payload,
+                });
+                let requests = computed.sender(&lane);
+                let failed = computed.driver.ask_of(lane, asked, token, |request| {
+                    requests.is_some_and(|requests| requests.send(request).is_ok())
+                });
+                if let Some((answer, token)) = failed {
+                    token(answer);
                 }
-            };
-            let token: Token = Box::new(move |answer_of| {
-                if let driver::Answer::PluginFile(content) = answer_of {
-                    answer(content);
-                }
-            });
-            let asked = Asked::PluginFile(PluginQuery {
-                plugin: query.plugin.clone(),
-                op: query.op.clone(),
-                payload,
-            });
-            let requests = computed.worker.as_ref().map(|w| w.requests.clone());
-            let failed = computed.driver.ask(asked, token, |request| {
-                requests.is_some_and(|requests| requests.send(request).is_ok())
-            });
-            if let Some((answer, token)) = failed {
-                token(answer);
             }
         }
     }
@@ -2650,7 +2766,7 @@ impl Session {
     fn ask(&self, asked: Asked, token: Token) {
         let mut state = self.lock();
         let shown = &mut state.shown;
-        let worker = shown.worker.as_ref().map(|w| w.requests.clone());
+        let worker = shown.sender(&shown.driver.lane_of(&asked));
         let failed = shown.driver.ask(asked, token, |request| {
             worker.is_some_and(|requests| requests.send(request).is_ok())
         });
@@ -2666,19 +2782,23 @@ impl Session {
             let state = self.lock();
             let loading = state.loading.as_ref().map(|w| w.child.id());
             let replacing = state.source.file();
-            let files: Vec<(String, Vec<u32>)> = state
+            let files: Vec<FilePids> = state
                 .sessions()
                 .into_iter()
                 .map(|(name, computed)| {
                     let worker = computed.worker.as_ref().map(|w| w.child.id());
                     let same = computed.path() == replacing;
                     let pids = worker.into_iter().chain(loading.filter(|_| same));
-                    (name, pids.collect())
+                    let named = computed.workers.iter();
+                    let named: Vec<(String, u32)> =
+                        named.map(|(n, w)| (n.clone(), w.child.id())).collect();
+                    let pids = pids.chain(named.iter().map(|(_, pid)| *pid)).collect();
+                    (name, pids, named)
                 })
                 .collect();
             (files, loading)
         };
-        let mut pids: Vec<u32> = files.iter().flat_map(|(_, pids)| pids.clone()).collect();
+        let mut pids: Vec<u32> = files.iter().flat_map(|(_, pids, _)| pids.clone()).collect();
         // Of a file there is no session of yet.
         pids.extend(loading.filter(|pid| !pids.contains(pid)));
         let ram = |pids: &[u32]| {
@@ -2695,8 +2815,11 @@ impl Session {
             pyodide_spare: None,
             sessions: files
                 .into_iter()
-                .map(|(file, pids)| SessionMemory {
+                .map(|(file, pids, named)| SessionMemory {
                     python: ram(&pids),
+                    workers: (named.into_iter())
+                        .filter_map(|(name, pid)| Some((name, ram(&[pid])?)))
+                        .collect(),
                     file,
                     pyodide: None,
                 })
@@ -2843,7 +2966,12 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
 /// The contexts `client` made, with the records of their key values.
 fn client_contexts(shown: &Computed, client: u64) -> Vec<ContextSnapshot> {
     let mut contexts = shown.contexts.snapshots(shown.engine(), client);
-    let annotated = shown.engine().graph().nodes().iter().any(|n| n.annotate.is_some());
+    let annotated = shown
+        .engine()
+        .graph()
+        .nodes()
+        .iter()
+        .any(|n| n.annotate.is_some());
     for context in contexts.iter_mut().filter(|_| annotated) {
         if let Some(engine_id) = shown.contexts.engine_id(client, context.id) {
             context.annotations = shown.driver.annotation_views_in(engine_id);
@@ -2910,7 +3038,7 @@ impl Inner {
             let Some(computed) = state.computed_of(file) else {
                 return Err(GONE.into());
             };
-            let worker = computed.worker.as_ref().map(|w| w.requests.clone());
+            let worker = computed.sender(&computed.driver.lane_of_run(query.run));
             let failed = computed.driver.ask(Asked::Image(query), token, |request| {
                 worker.is_some_and(|requests| requests.send(request).is_ok())
             });
@@ -3000,9 +3128,17 @@ impl Inner {
         let mut selections = Vec::new();
         let mut ended = Vec::new();
         let now = state.now();
+        let me = self.me.upgrade();
+        let next_worker = &mut state.next_worker;
+        let mut start = |source: &Source| {
+            let gone = || std::io::Error::other("the session is ending");
+            let inner = me.as_ref().ok_or_else(gone)?;
+            *next_worker += 1;
+            spawn(inner, source.command().ok_or_else(gone)?, *next_worker)
+        };
         let parked = state.parked.values_mut().map(|p| &mut p.computed);
         for computed in std::iter::once(&mut state.shown).chain(parked) {
-            computed.send(now);
+            computed.send(now, &mut start);
             let path = computed.path();
             ended.extend(
                 computed
@@ -3024,7 +3160,11 @@ impl Inner {
                     "the run of `{}` was lost: the worker did not know it, so it is computed again",
                     run.node
                 );
-                warn(&mut state.log_of(path.clone()).1, &message, Some(run.node.clone()));
+                warn(
+                    &mut state.log_of(path.clone()).1,
+                    &message,
+                    Some(run.node.clone()),
+                );
             }
             state.runs_of(path).1.push(run);
         }
@@ -3208,6 +3348,92 @@ impl Inner {
         self.changed.notify_all();
     }
 
+    /// Handles what the named worker `name`, with id `id`, said.
+    fn named_event(
+        &self,
+        state: &mut State,
+        id: u64,
+        name: &str,
+        event: Option<Result<Event, String>>,
+    ) {
+        let now = state.now();
+        let parked = state.parked.values_mut().map(|p| &mut p.computed);
+        let Some(computed) = std::iter::once(&mut state.shown)
+            .chain(parked)
+            .chain(state.retiring.iter_mut())
+            .find(|c| c.named(id).is_some())
+        else {
+            return;
+        };
+        let path = computed.path();
+        match event {
+            Some(Ok(Event::Log { record })) => {
+                state.log_of(path).1.push(record);
+                self.logs_changed(state);
+                return;
+            }
+            // It imported the file later than the main one did: its nodes have
+            // to be those the engine knows, which are named by their places.
+            Some(Ok(Event::Loaded { graph, .. })) => {
+                let ours = computed.engine().graph().nodes();
+                let same = graph.nodes.len() == ours.len()
+                    && graph.nodes.iter().zip(ours).all(|(a, b)| {
+                        a.name == b.name
+                            && (a.inputs.iter().map(|i| &i.name))
+                                .eq(b.inputs.iter().map(|i| &i.name))
+                    });
+                if same {
+                    return;
+                }
+                let message = format!(
+                    "the file changed since it was loaded, so the worker `{name}` has other \
+                     nodes: reload"
+                );
+                computed.lose_worker(name, message.clone(), message);
+            }
+            Some(Ok(Event::LoadError { error })) => {
+                let message = format!("the worker `{name}` cannot import the file");
+                eprintln!("error: {message}: {error}");
+                computed.lose_worker(name, message.clone(), format!("{message}:\n{error}"));
+            }
+            Some(Ok(event)) => match computed.driver.event(event, now) {
+                Handled::Changed => {}
+                Handled::Answer {
+                    answer,
+                    token,
+                    changed,
+                } => {
+                    token(answer);
+                    if !changed {
+                        return;
+                    }
+                }
+                Handled::Nothing | Handled::Unhandled(_) => return,
+            },
+            Some(Err(error)) => {
+                eprintln!("error: {error}");
+                error_log(&mut state.log_of(path).1, &error);
+                self.logs_changed(state);
+                return;
+            }
+            None => {
+                let status = computed.workers.get_mut(name).and_then(|worker| {
+                    // It has ended: this only asks how.
+                    let _ = worker.child.kill();
+                    worker.child.wait().ok()
+                });
+                let status = status.map_or_else(String::new, |s| format!(" ({s})"));
+                let message =
+                    format!("the worker `{name}` exited{status}; recompute to start it again");
+                eprintln!("error: {message}");
+                computed.lose_worker(name, message.clone(), message.clone());
+                error_log(&mut state.log_of(path).1, &message);
+                self.logs_changed(state);
+            }
+        }
+        self.publish(state);
+    }
+
     /// Handles what worker `id` said; `None` when it closed its output, then with
     /// what it wrote to stderr if it never said anything.
     fn event(&self, id: u64, event: Option<Result<Event, String>>, stderr: &str) {
@@ -3238,6 +3464,14 @@ impl Inner {
             }
             self.publish(&mut state);
             return;
+        }
+        let parked = state.parked.values().map(|p| &p.computed);
+        let named = std::iter::once(&state.shown)
+            .chain(parked)
+            .chain(&state.retiring)
+            .find_map(|c| c.named(id));
+        if let Some(name) = named {
+            return self.named_event(&mut state, id, &name, event);
         }
         if state
             .retiring
@@ -3320,7 +3554,9 @@ impl Inner {
             }
             None if current => {
                 state.shown.worker = None;
+                state.shown.workers.clear();
                 state.shown.drop_queries();
+                state.shown.driver.reset_workers();
                 let message = "the Python worker exited; reload to restart it".to_owned();
                 eprintln!("error: {message}");
                 state.error = Some(message.clone());

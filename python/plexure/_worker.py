@@ -1687,6 +1687,10 @@ class Displays:
                 self.timer.cancel()
 
 
+# Stands for a result which is not there.
+_GONE = object()
+
+
 class Worker:
     # Whether there are threads to run nodes on.
     threads = True
@@ -1805,14 +1809,16 @@ class Worker:
 
     def export(self, request: dict) -> None:
         """Answers on a thread: encoding a large value takes a while."""
-        self.spawn(self.send_export, request)
+        run = request["run"]
+        # Taken now: the next request read may be to forget it.
+        value = self.results.get(run, _GONE)
+        self.spawn(self.send_export, request, value)
 
-    def send_export(self, request: dict) -> None:
+    def send_export(self, request: dict, value: Any) -> None:
         try:
-            run = request["run"]
-            if run not in self.results:
+            if value is _GONE:
                 raise LookupError("this result is no longer available")
-            result = {"Ok": _codec.encode(self.results[run])}
+            result = {"Ok": _codec.encode(value)}
         except BaseException as error:
             result = {"Err": _failure(error)["message"]}
         self.send({"event": "export", "id": request["id"], "data": result})
@@ -2003,7 +2009,7 @@ class Worker:
                     if arg["run"] in self.unimported:
                         raise TypeError(
                             f"input `{arg['name']}` could not be received from the "
-                            "server"
+                            "process which computed it"
                         ) from self.unimported[arg["run"]]
                     values[arg["name"]] = self.results[arg["run"]]
                 elif arg["kind"] == "history":

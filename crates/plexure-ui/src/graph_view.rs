@@ -226,7 +226,14 @@ fn label(ui: &mut Ui, rect: Rect, text: egui::RichText) {
 
 /// A box which can be clicked and dragged, and has a context menu. Locked, it
 /// cannot be dragged: a drag on it reaches the scene, which pans.
-fn box_area(ui: &mut Ui, rect: Rect, id: Id, locked: bool, what: Selection, done: &mut Interaction) {
+fn box_area(
+    ui: &mut Ui,
+    rect: Rect,
+    id: Id,
+    locked: bool,
+    what: Selection,
+    done: &mut Interaction,
+) {
     let sense = if locked {
         Sense::click()
     } else {
@@ -360,6 +367,11 @@ fn declared_marks(ui: &mut Ui, header: Rect, x: f32, node: &Node, marks: &NodeMa
         }
         None => String::new(),
     };
+    if let Some(worker) = &node.worker {
+        let hover = format!("Computed in the worker `{worker}`, a process of its own");
+        text_mark(ui, header, x, node, icons::WORKER, false, false, &hover);
+        x += TEXT_MARK_WIDTH;
+    }
     if marks.cache {
         let strong = marks.result == Some(Origin::Cache) || marks.cached_idle;
         let hover = format!(

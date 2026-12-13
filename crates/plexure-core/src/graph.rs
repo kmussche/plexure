@@ -452,6 +452,10 @@ pub struct Node {
     /// [`crate::browser`]). Only such nodes can be bound to it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub browser: bool,
+    /// The named worker process which computes it; `None` for the main one of
+    /// the file (see [`crate::lanes`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
     /// The user has to confirm every call of its function.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm: bool,
@@ -488,6 +492,7 @@ impl Node {
             plot: None,
             displayable: false,
             browser: false,
+            worker: None,
             confirm: false,
             lazy: false,
             view: None,
@@ -610,6 +615,8 @@ pub enum GraphError {
     BadOptional(String),
     /// A node which runs in the browser queries the database.
     BrowserHistory(String),
+    /// A node which runs in the browser names a worker.
+    BrowserWorker(String),
     /// A node which runs in the browser sets parameters.
     BrowserSelect(String),
     /// A node which runs in the browser is shown by a plugin.
@@ -662,6 +669,10 @@ impl fmt::Display for GraphError {
             Self::BrowserHistory(node) => write!(
                 f,
                 "node `{node}` cannot query a history: a browser node has no database"
+            ),
+            Self::BrowserWorker(node) => write!(
+                f,
+                "node `{node}` cannot have a `worker`: it is computed in the browser"
             ),
             Self::BrowserSelect(node) => {
                 write!(
@@ -867,6 +878,7 @@ impl Graph {
                     && a.overlays == b.overlays
                     && a.annotate == b.annotate
                     && a.browser == b.browser
+                    && a.worker == b.worker
                     && a.inputs.len() == b.inputs.len()
                     && a.inputs.iter().zip(&b.inputs).all(|(a, b)| {
                         a.name == b.name

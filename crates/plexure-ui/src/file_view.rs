@@ -134,6 +134,9 @@ fn sessions(app: &PlexureApp) -> Sessions {
                     .and_then(|m| m.python)
                     .map_or_else(|| "unknown".into(), format_bytes)
             )];
+            for (name, bytes) in memory.iter().flat_map(|m| &m.workers) {
+                lines.push(format!("of which worker {name}: {}", format_bytes(*bytes)));
+            }
             if let Some(bytes) = memory.and_then(|m| m.pyodide) {
                 lines.push(format!(
                     "Pyodide worker of this tab: {}",
@@ -526,7 +529,15 @@ fn by_directory(
         for path in files {
             let name = path.rsplit('/').next().unwrap_or(path);
             let text = name.into();
-            file_row(browser, ui, path.to_owned(), text, current, sessions, actions);
+            file_row(
+                browser,
+                ui,
+                path.to_owned(),
+                text,
+                current,
+                sessions,
+                actions,
+            );
         }
     }
 }

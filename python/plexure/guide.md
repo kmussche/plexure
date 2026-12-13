@@ -161,7 +161,8 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
 Makes a function a node. Write the parentheses. Every parameter and the return value need
 a type annotation, and `*args` and `**kwargs` are not allowed. The docstring documents
 the node, see "Documentation of nodes, parameters and files". The result can still be called like the function. The
-options are `browser=True` (see "Nodes in the browser") and `cache`, `cache_size`, `persist`
+options are `browser=True` (see "Nodes in the browser"), `worker="name"` (see "Named
+workers") and `cache`, `cache_size`, `persist`
 and `version` (see "Keeping results").
 
 ```python
@@ -1700,6 +1701,30 @@ def answer(question: float) -> float:
     log.debug("thinking about %s", question)
     return 42.0
 ```
+
+## Named workers
+
+All nodes of a file run in one Python process, so a crash of one (a segfault in a native
+library) takes everything with it. Give a node another worker to keep it apart:
+
+```python
+from plexure import bind, node
+
+@node()
+def sizes(count: int = 3) -> list:
+    return [320 * (i + 1) for i in range(count)]
+
+@node(worker="risky")
+@bind(values=sizes)
+def total(values: list) -> int:
+    return sum(values)
+```
+
+Nodes of one name share a process. Results are copied between workers: plain values,
+containers, pydantic models, NumPy arrays, Polars data frames and PIL images. Other
+objects, such as a `Gst.Pipeline`, cannot be, so nodes passing those on need the same
+`worker`. Each worker imports the whole file. If a named worker exits, its nodes fail and
+the others go on; change a value or recompute to run them in a new one.
 
 ## User interface
 

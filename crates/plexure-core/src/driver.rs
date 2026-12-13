@@ -19,8 +19,9 @@ use crate::graph::NodeId;
 use crate::history::{RunContext, RunRecord};
 use crate::image::{ImageData, ImageQuery};
 use crate::interact::{FrameData, InteractQuery};
+use crate::lanes::{Lane, Lanes, Routed};
 use crate::plugin::{PluginData, PluginQuery, PluginReply};
-use crate::protocol::{Event, Request, RunId};
+use crate::protocol::{Event, Failure, Request, RunId};
 use crate::select::RowQuery;
 use crate::state::Run;
 use crate::table::{Page, PageQuery};
@@ -178,12 +179,18 @@ pub struct Driver<T> {
     /// When the worker was asked last.
     asked_at: Option<f64>,
     queries: HashMap<u64, Pending<T>>,
+    /// Which worker each query was sent to.
+    query_lanes: HashMap<u64, Lane>,
     next_query: u64,
     /// What `str()` of the instance of each record says, by table and the key of
     /// [`Describe`]; empty if the worker could not tell.
     texts: HashMap<(usize, String), String>,
     /// What the worker was asked, which is not answered yet or is.
     described: HashSet<(usize, String)>,
+    /// Which worker of the file has what, if nodes name workers.
+    lanes: Lanes,
+    /// What is to be sent besides what the engine asks next.
+    outbox: Vec<(Lane, Request)>,
 }
 
 impl<T: std::fmt::Debug> std::fmt::Debug for Driver<T> {
@@ -211,9 +218,12 @@ impl<T> Driver<T> {
             asked: BTreeMap::new(),
             asked_at: None,
             queries: HashMap::new(),
+            query_lanes: HashMap::new(),
             next_query: 0,
             texts: HashMap::new(),
             described: HashSet::new(),
+            lanes: Lanes::default(),
+            outbox: Vec::new(),
         }
     }
 
@@ -230,7 +240,11 @@ impl<T> Driver<T> {
     /// The caller sends `run` to the worker now, see [`Self::queuing`].
     pub fn sent_now(&mut self, run: RunId) {
         // The first of a time of work is no reason to ask at once.
-        if self.sent.is_empty() && self.asked_at.is_none_or(|at| at + UNDERWAY_EVERY < self.clock) {
+        if self.sent.is_empty()
+            && self
+                .asked_at
+                .is_none_or(|at| at + UNDERWAY_EVERY < self.clock)
+        {
             self.asked_at = Some(self.clock);
         }
         self.sent.insert(run);
@@ -244,20 +258,44 @@ impl<T> Driver<T> {
         &mut self.engine
     }
 
-    /// What the worker is to be sent now; notes when runs start (`now`). Now and
-    /// then, while runs are underway, the worker is asked which it has: see
-    /// [`Event::Underway`].
+    /// What the worker is to be sent now, see [`Self::take_routed`]: for a
+    /// caller with one worker.
     pub fn take_requests(&mut self, now: f64) -> Vec<Request> {
+        self.take_routed(now).into_iter().map(|(_, r)| r).collect()
+    }
+
+    /// What the workers are to be sent now, each request with the worker it is
+    /// for; notes when runs start (`now`). Now and then, while runs are
+    /// underway, the workers are asked which they have: see
+    /// [`Event::Underway`].
+    pub fn take_routed(&mut self, now: f64) -> Vec<(Lane, Request)> {
         self.clock = now;
-        let mut requests = self.engine.take_requests();
-        for request in &requests {
-            match request {
-                Request::Run { run, .. } => {
+        let mut send = std::mem::take(&mut self.outbox);
+        loop {
+            let requests = self.engine.take_requests();
+            if requests.is_empty() {
+                break;
+            }
+            for request in &requests {
+                if let Request::Run { run, .. } = request {
                     self.started.insert(*run, now);
-                    if !self.queues {
-                        self.sent_now(*run);
-                    }
                 }
+            }
+            let graph = self.engine.graph();
+            let next = &mut self.next_query;
+            let routed = self.lanes.route(
+                requests,
+                |node| graph.node(NodeId(node)).and_then(|n| n.worker.clone()),
+                || {
+                    *next += 1;
+                    *next
+                },
+            );
+            self.apply_routed(routed, &mut send);
+        }
+        for (_, request) in &send {
+            match request {
+                Request::Run { run, .. } if !self.queues => self.sent_now(*run),
                 Request::Load { run, .. } => self.sent_now(*run),
                 _ => {}
             }
@@ -265,24 +303,97 @@ impl<T> Driver<T> {
         // What ended is no longer to be found by anyone.
         let underway: BTreeSet<RunId> = self.engine.underway().into_iter().collect();
         self.sent.retain(|run| underway.contains(run));
-        if let Some(ask) = self.ask_underway(now) {
-            requests.push(ask);
-        }
-        requests
+        send.extend(self.ask_underway(now));
+        send
     }
 
-    /// The question to send, if it is time to ask the worker which runs it has.
-    fn ask_underway(&mut self, now: f64) -> Option<Request> {
-        if self.sent.is_empty() || self.asked_at.is_some_and(|at| now - at < UNDERWAY_EVERY) {
-            return None;
+    /// Takes what is to be sent, and tells the engine of the runs which are
+    /// not.
+    fn apply_routed(&mut self, routed: Routed, send: &mut Vec<(Lane, Request)>) {
+        send.extend(routed.send);
+        for run in routed.cancelled {
+            self.engine.cancelled(run);
         }
-        let id = self.next_id();
+        for (run, message) in routed.failed {
+            let details = message.clone();
+            self.engine.failed(run, Failure { message, details });
+        }
+    }
+
+    /// The worker `name` of the file is gone, with all it had: what it was
+    /// computing and what it kept fails, with `failure`. Returns the queries to
+    /// it which are not answered, with the answer that there is none.
+    pub fn worker_lost(&mut self, name: &str, failure: Failure) -> Vec<(Answer, T)> {
+        let lane = Some(name.to_owned());
+        let mut ids: Vec<u64> = (self.query_lanes.iter())
+            .filter(|(_, of)| **of == lane)
+            .map(|(&id, _)| id)
+            .collect();
+        ids.sort_unstable();
+        let mut failed = Vec::new();
+        for id in ids {
+            if let Some(Pending::Asked(asked, token)) = self.answered(id) {
+                failed.push((asked.fail(&failure.message), token));
+            }
+        }
+        self.outbox.retain(|(of, _)| *of != lane);
+        self.engine.named_worker_lost(name, failure);
+        let routed = self.lanes.lost(&lane);
+        let mut send = Vec::new();
+        self.apply_routed(routed, &mut send);
+        self.outbox.append(&mut send);
+        failed
+    }
+
+    /// The workers are given up, as another graph replaces theirs.
+    pub fn reset_workers(&mut self) {
+        self.lanes = Lanes::default();
+        self.outbox.clear();
+    }
+
+    /// The worker which is asked for `asked`: the one which has what it is
+    /// about. A plugin's question says that with a `run` in its payload.
+    pub fn lane_of(&self, asked: &Asked) -> Lane {
+        let run = match asked {
+            Asked::Page(query) => Some(query.run),
+            Asked::Image(query) => Some(query.run),
+            Asked::Interact(query) => Some(query.run),
+            Asked::Value(query) => Some(query.run),
+            Asked::Export(run) => Some(*run),
+            Asked::Plugin(query) | Asked::PluginFile(query) => {
+                query.payload.get("run").and_then(Json::as_u64)
+            }
+        };
+        run.and_then(|run| self.lanes.of(run))
+    }
+
+    /// The worker which has the result of `run`.
+    pub fn lane_of_run(&self, run: RunId) -> Lane {
+        self.lanes.of(run)
+    }
+
+    /// The questions to send, if it is time to ask the workers which runs they
+    /// have.
+    fn ask_underway(&mut self, now: f64) -> Vec<(Lane, Request)> {
+        if self.sent.is_empty() || self.asked_at.is_some_and(|at| now - at < UNDERWAY_EVERY) {
+            return Vec::new();
+        }
+        let mut by_lane: BTreeMap<Lane, Vec<RunId>> = BTreeMap::new();
+        for &run in &self.sent {
+            by_lane.entry(self.lanes.of(run)).or_default().push(run);
+        }
         self.asked_at = Some(now);
-        self.asked.insert(id, self.sent.iter().copied().collect());
-        while self.asked.len() > ASKED_AT_MOST {
+        let lanes = by_lane.len();
+        let mut questions = Vec::new();
+        for (lane, sent) in by_lane {
+            let id = self.next_id();
+            self.asked.insert(id, sent);
+            questions.push((lane, Request::Underway { id }));
+        }
+        while self.asked.len() > ASKED_AT_MOST * lanes {
             self.asked.pop_first();
         }
-        Some(Request::Underway { id })
+        questions
     }
 
     /// The worker says which runs it has: those which were sent to it before it
@@ -318,6 +429,25 @@ impl<T> Driver<T> {
         self.next_query
     }
 
+    /// Like [`Self::ask`], of the worker of `lane` rather than of the one which
+    /// has what `asked` is about: of each in turn, say.
+    pub fn ask_of(
+        &mut self,
+        lane: Lane,
+        asked: Asked,
+        token: T,
+        send: impl FnOnce(Request) -> bool,
+    ) -> Option<(Answer, T)> {
+        let id = self.next_id();
+        if send(asked.request(id)) {
+            self.queries.insert(id, Pending::Asked(asked, token));
+            self.query_lanes.insert(id, lane);
+            None
+        } else {
+            Some((asked.fail("the Python worker is not running"), token))
+        }
+    }
+
     /// Asks the worker. `send` delivers the request and says whether it could; if
     /// not, the answer that there is none is returned for the caller to deliver
     /// at once.
@@ -327,13 +457,8 @@ impl<T> Driver<T> {
         token: T,
         send: impl FnOnce(Request) -> bool,
     ) -> Option<(Answer, T)> {
-        let id = self.next_id();
-        if send(asked.request(id)) {
-            self.queries.insert(id, Pending::Asked(asked, token));
-            None
-        } else {
-            Some((asked.fail("the Python worker is not running"), token))
-        }
+        let lane = self.lane_of(&asked);
+        self.ask_of(lane, asked, token, send)
     }
 
     /// Asks for the selected row, whose values the engine then sets.
@@ -362,7 +487,9 @@ impl<T> Driver<T> {
             columns,
         };
         if send(request) {
+            let lane = self.lanes.of(query.run);
             self.queries.insert(id, Pending::Row(query, context));
+            self.query_lanes.insert(id, lane);
         }
     }
 
@@ -446,6 +573,7 @@ impl<T> Driver<T> {
     pub fn drop_queries(&mut self, error: &str) -> Vec<(Answer, T)> {
         let mut ids: Vec<u64> = self.queries.keys().copied().collect();
         ids.sort_unstable();
+        self.query_lanes.clear();
         let mut failed = Vec::new();
         for id in ids {
             // Nothing gets selected by a row which is not answered, and records are
@@ -534,6 +662,7 @@ impl<T> Driver<T> {
 
     /// The answer to query `id`, if it is asked for still.
     fn answered(&mut self, id: u64) -> Option<Pending<T>> {
+        self.query_lanes.remove(&id);
         self.queries.remove(&id)
     }
 
@@ -597,6 +726,25 @@ impl<T> Driver<T> {
                 self.engine
                     .select_row_in(context, query.table, query.run, row);
                 Handled::Changed
+            }
+            Event::Export { id, data } if !self.queries.contains_key(&id) => {
+                // A result on its way to another worker, or nothing.
+                match self.lanes.exported(id, &data) {
+                    Some(routed) => {
+                        let mut send = Vec::new();
+                        self.apply_routed(routed, &mut send);
+                        for (_, request) in &send {
+                            if let Request::Run { run, .. } = request
+                                && !self.queues
+                            {
+                                self.sent_now(*run);
+                            }
+                        }
+                        self.outbox.append(&mut send);
+                        Handled::Changed
+                    }
+                    None => Handled::Nothing,
+                }
             }
             Event::Export { id, data } => Self::answer(self.answered(id), |asked| {
                 matches!(asked, Asked::Export(_)).then(|| {
@@ -1256,7 +1404,10 @@ mod tests {
         // before it had its time.
         let asked = driver.take_requests(UNDERWAY_EVERY + 1.0);
         let id = underway_id(&asked).expect("asked");
-        assert_eq!(underway_id(&driver.take_requests(UNDERWAY_EVERY + 2.0)), None);
+        assert_eq!(
+            underway_id(&driver.take_requests(UNDERWAY_EVERY + 2.0)),
+            None
+        );
         // It has nothing: the run is lost, and computed again.
         driver.event(Event::Underway { id, runs: vec![] }, UNDERWAY_EVERY + 3.0);
         let ended = driver.ended(UNDERWAY_EVERY + 3.0);
@@ -1278,7 +1429,13 @@ mod tests {
         let (mut driver, run) = running();
         driver.take_requests(0.0);
         let id = underway_id(&driver.take_requests(UNDERWAY_EVERY + 1.0)).unwrap();
-        driver.event(Event::Underway { id, runs: vec![run] }, UNDERWAY_EVERY + 1.5);
+        driver.event(
+            Event::Underway {
+                id,
+                runs: vec![run],
+            },
+            UNDERWAY_EVERY + 1.5,
+        );
         assert!(driver.engine().underway().contains(&run));
         assert!(driver.ended(UNDERWAY_EVERY + 2.0).is_empty());
     }

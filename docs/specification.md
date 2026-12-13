@@ -677,6 +677,33 @@ An input can also be bound to all stored results of a node, with
 Nodes can also let the user set parameters by selecting in their results; see "Selecting from
 results".
 
+## Named workers
+A file's nodes are computed by one Python process, its **main worker**, unless they name
+another: `@node(worker="NAME")` (keyword only, a non-empty name) computes a node in the
+worker of that name, which every node of the name shares. A node has one worker. It is
+meant for code which may bring its process down, such as a native library with a fault:
+only that worker is lost. `worker` cannot be combined with `browser=True`. The graph marks
+such a node with ⚙.
+
+- Every worker imports the whole file, so module globals are not shared between workers,
+  and what the file does on import (loading a model, say) is done once in each.
+- A named worker is started when a run is first for it. It has to find the nodes the main
+  worker found (the file may have changed meanwhile), or its runs fail and ask for a reload.
+- The result of a node in another worker is **copied** to the worker which takes it. What
+  can be copied is what browser nodes can be given: `None`, `bool`, `int`, `float`, `str`,
+  `bytes`, lists, tuples, dicts, paths, enums, named tuples, pydantic models, NumPy arrays,
+  Polars data frames and PIL images, at most 256 MiB encoded. Another value (a
+  `Gst.Pipeline`, a model object) fails the run which takes it, naming both workers: give
+  the two nodes the same `worker`. A copy is not the object: a change to it stays there.
+- **A named worker which exits** fails the nodes it was computing and those whose results it
+  had, saying how it exited. The main worker and the other named ones go on; results
+  already computed elsewhere from a lost one stay. A failed node is not run again by
+  itself: it runs in a new worker once its values change, or when recomputed. The main
+  worker exiting ends the session's computing as before, named workers included.
+- A reload replaces all of them. Shutting down a session (the power button) ends all of
+  them; its tooltip has the memory of each. The limit of runs at once is for all together.
+- A plugin's view asks the worker which has the result it shows.
+
 ## Nodes in the browser (Pyodide)
 `@node(browser=True)` (keyword only, default `False`) makes the web UI compute a node in
 the browser, with [Pyodide](https://pyodide.org). It is meant for quick interactive post

@@ -398,8 +398,7 @@ impl Engine {
             } else {
                 Outcome::Cancelled
             };
-            let (instance, stale, ending) =
-                (active.instance.clone(), active.stale, active.ending);
+            let (instance, stale, ending) = (active.instance.clone(), active.stale, active.ending);
             self.end(active, outcome);
             if !stale {
                 let node = instance.node;
@@ -683,9 +682,7 @@ impl Engine {
         }
         let upstream = self.chosen.graph(context).upstream_nodes(node);
         let found = upstream.into_iter().chain([node]);
-        let mut found: Vec<NodeId> = found
-            .filter(|&n| self.is_debugged_in(context, n))
-            .collect();
+        let mut found: Vec<NodeId> = found.filter(|&n| self.is_debugged_in(context, n)).collect();
         found.sort_unstable();
         found.dedup();
         found
@@ -1341,7 +1338,11 @@ impl Engine {
                 limits: limits.cloned(),
             })
         };
-        graph.parameter_keys().into_iter().filter_map(saved).collect()
+        graph
+            .parameter_keys()
+            .into_iter()
+            .filter_map(saved)
+            .collect()
     }
 
     /// Does not run nodes with parameters until [`Self::release`], while the
@@ -2682,6 +2683,51 @@ impl Engine {
         self.schedule();
     }
 
+    /// The worker `name` (see [`crate::graph::Node::worker`]) is gone, with all
+    /// it kept: the nodes it computed or was computing fail. Unlike after
+    /// [`Self::worker_lost`] the others go on, and these run again for other
+    /// values, or once recomputed, in a new worker.
+    pub fn named_worker_lost(&mut self, name: &str, failure: Failure) {
+        let of: BTreeSet<NodeId> = (self.graph.nodes().iter())
+            .filter(|n| n.worker.as_deref() == Some(name))
+            .map(|n| n.id)
+            .collect();
+        let lost: Vec<RunId> = (self.runs.underway())
+            .filter(|a| of.contains(&a.node))
+            .map(|a| a.run)
+            .collect();
+        self.requests.retain(|request| {
+            !matches!(request, Request::Run { run, .. } | Request::Load { run, .. }
+                if lost.contains(run))
+        });
+        for &run in &lost {
+            if let Some(active) = self.runs.remove(run) {
+                let outcome = Outcome::Failed {
+                    message: failure.message.clone(),
+                    details: failure.details.clone(),
+                };
+                self.end(active, outcome);
+            }
+        }
+        self.memory.drop_nodes(&of);
+        for context in self.instances.contexts() {
+            for &node in &of {
+                if self.owns_in(context, node)
+                    && matches!(
+                        self.instances.state_in(context, node),
+                        NodeState::Running { .. } | NodeState::Done { .. }
+                    )
+                {
+                    let failure = failure.clone();
+                    self.instances
+                        .set_in(context, node, NodeState::Failed { failure });
+                    self.drop_display(context, node);
+                }
+            }
+        }
+        self.schedule();
+    }
+
     /// Whether the state of a node stays in `context` until something changes
     /// it.
     fn is_settled(&self, context: ContextId, id: NodeId) -> bool {
@@ -2746,7 +2792,11 @@ impl Engine {
                     continue;
                 };
                 let run = *run;
-                if self.demand.display(context, node).is_some_and(|d| d.of == run) {
+                if self
+                    .demand
+                    .display(context, node)
+                    .is_some_and(|d| d.of == run)
+                {
                     continue;
                 }
                 if let Some(display) = self.demand.display_of(node, run).cloned() {
@@ -3150,8 +3200,11 @@ impl Engine {
         self.runs
             .set_background(run, self.contexts.is_background(context));
         // That of a hidden context is the work of the one it computes for.
-        self.runs
-            .started_in(run, self.contexts.visible(context), self.contexts.is_hidden(context));
+        self.runs.started_in(
+            run,
+            self.contexts.visible(context),
+            self.contexts.is_hidden(context),
+        );
         run
     }
 

@@ -136,7 +136,7 @@ class Local(list):
 
 @pytest.mark.parametrize("value", [object(), {1, 2}, Local(), [lambda: 1], 1j])
 def test_other_values_are_refused(value):
-    with pytest.raises(TypeError, match="cannot be sent to the browser"):
+    with pytest.raises(TypeError, match="cannot be sent to another process"):
         _codec.encode(value)
 
 
@@ -268,3 +268,23 @@ def test_a_spare_worker_imports_the_libraries_but_not_the_sources(tmp_path):
     path = os.pathsep.join([str(Path(plexure.__file__).parents[1]), str(tmp_path)])
     env = {**os.environ, "PYTHONPATH": path}
     subprocess.run([sys.executable, "-c", PREPARE], check=True, env=env)
+
+
+def test_nodes_name_workers_in_the_graph():
+    @plexure.node(worker="side")
+    def apart() -> int:
+        return 1
+
+    @plexure.node()
+    def together() -> int:
+        return 1
+
+    workers = [n.get("worker") for n in plexure.graph()["nodes"]]
+    assert workers == ["side", None]
+
+
+def test_a_worker_has_a_name_and_is_not_for_browser_nodes():
+    with pytest.raises(ValueError, match="cannot be empty"):
+        plexure.node(worker=" ")
+    with pytest.raises(ValueError, match="cannot be used with browser=True"):
+        plexure.node(worker="side", browser=True)

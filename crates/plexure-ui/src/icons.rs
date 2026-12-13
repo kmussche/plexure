@@ -44,6 +44,8 @@ pub(crate) const MORE: &str = "…";
 pub(crate) const STORED: &str = "💾";
 /// Results are cached in memory.
 pub(crate) const CACHE: &str = "⚡";
+/// A node computed by a named worker process.
+pub(crate) const WORKER: &str = "⚙";
 /// Results are kept in the database.
 pub(crate) const DATABASE: &str = "🗄";
 /// Shows a preview of a node's result in the graph.

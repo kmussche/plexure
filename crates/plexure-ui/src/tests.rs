@@ -3065,6 +3065,7 @@ fn files_with_a_session_can_be_shut_down() {
             })
             .into();
         s.stats.sessions = vec![plexure_core::SessionMemory {
+            workers: Vec::new(),
             file: "top.py".into(),
             python: Some(85 << 20),
             pyodide: Some(12 << 20),

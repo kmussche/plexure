@@ -20,6 +20,8 @@ pub mod graph;
 pub mod history;
 pub mod image;
 pub mod interact;
+pub mod job;
+pub mod lanes;
 pub mod logs;
 pub mod mirror;
 pub mod plugin;
@@ -33,7 +35,6 @@ pub mod select;
 pub mod shapes;
 pub mod state;
 pub mod stats;
-pub mod job;
 pub mod table;
 pub mod tree;
 pub mod value;
@@ -59,8 +60,8 @@ pub use graph::{
     Parameter, Passes, PersistMode, Query, Region, ResultKind, Selector, Storage, Vertex, ViewKind,
 };
 pub use history::{
-    MAX_RUN_ENTRIES, NodeStatistics, Outcome, RUNS_EVENT, RunBatch, RunBuffer, RunContext, RunParam,
-    RunRecord, RunStatistics,
+    MAX_RUN_ENTRIES, NodeStatistics, Outcome, RUNS_EVENT, RunBatch, RunBuffer, RunContext,
+    RunParam, RunRecord, RunStatistics,
 };
 pub use image::{
     Dtype, FIGURE, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE,
@@ -71,6 +72,11 @@ pub use interact::{
     AxesArea, Drawn, Events, Frame, FrameData, InteractQuery, LEFT_BUTTON, PlotEvent, SCROLL_ZOOM,
     ToolMode, Transform,
 };
+pub use job::{
+    Axis, CodeJob, Confirmed, Export, ExportStatus, ExportTask, Held, Job, JobFailure, JobId,
+    JobStatus, Jobs, PendingFile, Values as JobValues, Written,
+};
+pub use lanes::{Lane, Lanes, lane_name};
 pub use logs::{
     Batch, LOG_EVENT, LogBatch, LogBuffer, LogCursor, LogEntry, LogRecord, MAX_LOG_ENTRIES,
     Numbered,
@@ -97,10 +103,6 @@ pub use state::{
     StoredTable, Storing,
 };
 pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};
-pub use job::{
-    Axis, CodeJob, Confirmed, Export, ExportStatus, ExportTask, Held, Job, JobFailure, JobId, JobStatus,
-    Jobs, PendingFile, Values as JobValues, Written,
-};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use tree::{Item, ValueData, ValuePage, ValueQuery};
 pub use value::{Choices, DEFAULT_RECENT, Kind, Limits, PATH, PathType, ValueChoice, ValueType};

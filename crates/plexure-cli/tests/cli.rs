@@ -4303,3 +4303,102 @@ fn what_any_ui_has_in_front_is_computed_first() {
         .collect();
     assert_eq!(order, ["n3", "n4", "n0", "n1", "n2", "n5"]);
 }
+
+const WORKERS: &str = r#"
+import ctypes
+import os
+import threading
+
+from plexure import bind, node
+
+@node()
+def numbers(n: int = 3) -> list:
+    return list(range(n))
+
+@node(worker="side")
+@bind(values=numbers)
+def total(values: list, crash: bool = False) -> int:
+    if crash:
+        ctypes.string_at(0)
+    return sum(values)
+
+@node()
+@bind(t=total)
+def report(t: int) -> str:
+    return f"{t} {os.getpid()}"
+
+@node(worker="side")
+@bind(t=total)
+def beside(t: int) -> str:
+    return f"{t} {os.getpid()}"
+
+@node(worker="other")
+def lock() -> object:
+    return threading.Lock()
+
+@node()
+@bind(x=lock)
+def use(x: object) -> None:
+    pass
+"#;
+
+/// The text of a result and the process which gave it, of `beside` and
+/// `report`.
+fn of_process(session: &Session, name: &str) -> (String, String) {
+    let (text, _) = result(session, name);
+    let (value, pid) = text.split_once(' ').unwrap();
+    (value.to_owned(), pid.to_owned())
+}
+
+#[test]
+fn named_workers_exchange_results_and_crash_on_their_own() {
+    let session = session(&script(WORKERS));
+    wait_until(&session, |s| {
+        finished(s, "report") && finished(s, "beside") && finished(s, "use")
+    });
+    let (value, main) = of_process(&session, "report");
+    let (_, side) = of_process(&session, "beside");
+    assert_eq!(value, "3");
+    assert_ne!(main, side);
+    // What cannot be copied says how to go on.
+    let snapshot = session.snapshot();
+    let NodeState::Failed { failure } = node(&snapshot, "use") else {
+        panic!("{:?}", node(&snapshot, "use"));
+    };
+    assert!(
+        failure
+            .message
+            .contains("input `x` cannot be passed from worker `other` to the main worker"),
+        "{}",
+        failure.message
+    );
+
+    set(&session, "total.crash", "true");
+    let snapshot = wait_until(&session, |s| {
+        matches!(node(s, "total"), NodeState::Failed { .. })
+    });
+    let NodeState::Failed { failure } = node(&snapshot, "total") else {
+        unreachable!();
+    };
+    assert!(
+        failure.message.contains("the worker `side` exited"),
+        "{}",
+        failure.message
+    );
+    // The main worker goes on, with what it has.
+    assert!(finished(&snapshot, "numbers"));
+    assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
+
+    // Another value starts the worker again, which is given the results anew.
+    set(&session, "total.crash", "false");
+    set(&session, "numbers.n", "5");
+    wait_until(&session, |s| finished(s, "report") && finished(s, "beside"));
+    let (value, pid) = of_process(&session, "report");
+    assert_eq!((value.as_str(), pid.as_str()), ("10", main.as_str()));
+    assert_ne!(of_process(&session, "beside").1, side);
+
+    session.reload();
+    session.wait_loaded();
+    wait_until(&session, |s| finished(s, "report") && finished(s, "beside"));
+    assert_ne!(of_process(&session, "report").1, main);
+}

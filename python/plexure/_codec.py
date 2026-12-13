@@ -1,4 +1,5 @@
-"""How results are sent from the worker to a browser, as inputs of browser nodes.
+"""How results are sent from a worker to another process, as inputs of nodes: to a
+browser for browser nodes, or to another named worker.
 
 Only the types below can be sent; they are rebuilt from the classes the browser has
 itself, after importing the same files. The encoding is JSON: ``None``, booleans,
@@ -27,7 +28,7 @@ class _Encoder:
         self.size += size
         if self.size > MAX_BYTES:
             raise ValueError(
-                f"the value is too large to send to the browser (over "
+                f"the value is too large to send to another process (over "
                 f"{MAX_BYTES >> 20} MiB)"
             )
 
@@ -70,7 +71,7 @@ class _Encoder:
         name = cls.__qualname__
         if cls.__module__ != "builtins":
             name = f"{cls.__module__}.{name}"
-        raise TypeError(f"values of type {name} cannot be sent to the browser")
+        raise TypeError(f"values of type {name} cannot be sent to another process")
 
     # Like in the worker, these libraries are optional: without them having been
     # imported there are no values of them.
@@ -98,7 +99,7 @@ class _Encoder:
             return None
         array = numpy.asarray(value)
         if array.dtype.hasobject:
-            raise TypeError("an array of objects cannot be sent to the browser")
+            raise TypeError("an array of objects cannot be sent to another process")
         self.add(array.nbytes * 4 // 3)
         buffer = io.BytesIO()
         numpy.save(buffer, array, allow_pickle=False)
@@ -135,7 +136,7 @@ class _Encoder:
 def _reference(cls: type) -> list:
     if "<locals>" in cls.__qualname__:
         raise TypeError(
-            f"a {cls.__qualname__} cannot be sent to the browser: define its class "
+            f"a {cls.__qualname__} cannot be sent to another process: define its class "
             "at the top level of a module"
         )
     return [cls.__module__, cls.__qualname__]
@@ -155,8 +156,8 @@ def encode(value: Any) -> str:
         return json.dumps(_Encoder().encode(value))
     except RecursionError:
         raise ValueError(
-            "the value is nested too deeply (or contains itself) to be sent to the "
-            "browser"
+            "the value is nested too deeply (or contains itself) to be sent to "
+            "another process"
         ) from None
 
 

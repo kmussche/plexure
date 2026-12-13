@@ -86,3 +86,4 @@ with what changed while building them, are recorded here.
 | [0043](0043-scope-paths-have-no-leading-slash.md) | Scope paths are written without a leading slash |
 | [0044](0044-a-box-before-each-parameter-says-whether-the-scope-sets-it.md) | A box before each parameter says whether the scope sets it |
 | [0045](0045-gstreamer-enum-choices-from-the-class-of-the-values-or-the-struct.md) | Enumeration choices come from the class of the values, else the struct |
+| [0046](0046-a-node-may-name-a-worker-process-of-its-own.md) | A node may name a worker process of its own |

@@ -30,8 +30,11 @@ pub struct Stats {
 pub struct SessionMemory {
     /// As [`crate::OpenSession::file`] names it.
     pub file: String,
-    /// RAM of its Python worker (and of one replacing it).
+    /// RAM of its Python workers (and of one replacing the main one).
     pub python: Option<u64>,
+    /// What each named worker uses of that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workers: Vec<(String, u64)>,
     /// WebAssembly memory of the Pyodide worker the page has for it, filled in by
     /// the web UI.
     #[serde(default)]

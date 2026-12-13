@@ -671,6 +671,9 @@ impl Graph {
     /// nothing which needs the server.
     fn check_browser(&self, node: &Node) -> Result<(), GraphError> {
         let name = || node.name.clone();
+        if node.browser && node.worker.is_some() {
+            return Err(GraphError::BrowserWorker(name()));
+        }
         if !node.browser {
             let from = node.edges().find_map(|edge| {
                 let (from, _) = edge.nodes()?;

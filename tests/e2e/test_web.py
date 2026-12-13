@@ -877,7 +877,7 @@ def boom() -> str:
     expect_output(
         canvas,
         "cannot",
-        "input `value`: TypeError: values of type object cannot be sent to the browser",
+        "input `value`: TypeError: values of type object cannot be sent to another process",
         timeout=120_000,
     )
     expect_output(canvas, "boom", "ValueError: boom in emscripten")

@@ -183,6 +183,11 @@ Each step compiles and passes its tests.
 
 ## As built
 
+With named workers (`@node(worker=...)`) a plugin's worker half runs in each process which
+has a node of it. A `PluginQuery` whose payload has a `run` goes to the worker of that run,
+one without to the main worker; `plugin_all` asks every worker, so a file may have several
+`FileReply`s.
+
 Both plugins, `gstreamer` and `imgui`, are separated; the core and `plexure-ui` name
 neither (`scripts/check-boundaries.py`, the nix check `boundaries`). Where the code
 differs from the sketches above:

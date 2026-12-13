@@ -244,6 +244,7 @@ mod tests {
         let session = |file: &str, mb: u64| plexure_core::SessionMemory {
             file: file.into(),
             python: Some(mb << 20),
+            workers: Vec::new(),
             pyodide: None,
         };
         let mut several = stats.clone();

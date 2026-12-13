@@ -5,12 +5,14 @@
 
 use plexure_core::Query as Queried;
 use plexure_core::command::resolve_parameter;
-use plexure_core::job::{Axis as JobAxis, CodeJob, Export as JobExportSpec, Job as JobSpec, Values as AxisSpec};
 use plexure_core::database::check_mode;
 use plexure_core::graph::{
     Annotate as AnnotateSpec, Branch as GraphBranch, BranchSource, Conditional as GraphConditional,
     LayerField, Metadata, MetadataId, Override as GraphOverride, ParamKey, Region, ShapeKind,
     Transform as GraphTransform,
+};
+use plexure_core::job::{
+    Axis as JobAxis, CodeJob, Export as JobExportSpec, Job as JobSpec, Values as AxisSpec,
 };
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
@@ -2619,6 +2621,7 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
 #[pyclass(module = "plexure", frozen)]
 struct NodeDecorator {
     browser: bool,
+    worker: Option<String>,
     confirm: bool,
     lazy: bool,
     storage: Storage,
@@ -2968,7 +2971,9 @@ fn register(
             _ => None,
         };
         // Functions of Plexure's, whatever the annotation says.
-        let given = matches!(bound, Some(Source::Progress | Source::Cancel | Source::Run | Source::Parameters)
+        let given = matches!(
+            bound,
+            Some(Source::Progress | Source::Cancel | Source::Run | Source::Parameters)
         );
         // What the user chooses from, if the input chooses its branch itself.
         let selector = match bound {
@@ -3347,6 +3352,7 @@ fn register(
     node.id = g.graph.next_node();
     node.doc = doc;
     node.browser = browser;
+    node.worker = settings.worker.clone();
     node.confirm = settings.confirm;
     node.lazy = settings.lazy;
     node.storage = storage.clone();
@@ -3598,7 +3604,8 @@ fn stable_repr(value: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
 /// result (or the `cache_size` last used) is kept in memory, and with `persist` every
 /// result is kept in a database, for which the `version` is needed.
 #[pyfunction]
-#[pyo3(signature = (*, browser=false, cache=false, cache_size=None, persist=None, version=None, confirm=false, lazy=false))]
+#[pyo3(signature = (*, browser=false, cache=false, cache_size=None, persist=None, version=None, confirm=false, lazy=false, worker=None))]
+#[allow(clippy::too_many_arguments)]
 fn node(
     browser: bool,
     cache: bool,
@@ -3607,7 +3614,20 @@ fn node(
     version: Option<String>,
     confirm: bool,
     lazy: bool,
+    worker: Option<String>,
 ) -> PyResult<NodeDecorator> {
+    if let Some(name) = &worker {
+        if name.trim().is_empty() {
+            return Err(PyValueError::new_err(
+                "the name of a `worker` cannot be empty",
+            ));
+        }
+        if browser {
+            return Err(PyValueError::new_err(
+                "`worker` cannot be used with browser=True",
+            ));
+        }
+    }
     let persist_mode = persist_mode(persist)?;
     let persist = persist_mode.is_some();
     if version.as_deref() == Some("") {
@@ -3634,6 +3654,7 @@ fn node(
     };
     Ok(NodeDecorator {
         browser,
+        worker,
         confirm,
         lazy,
         storage,
@@ -3845,7 +3866,8 @@ impl AxisRange {
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        let text = |value: &Py<PyAny>| -> PyResult<String> { Ok(value.bind(py).repr()?.to_string()) };
+        let text =
+            |value: &Py<PyAny>| -> PyResult<String> { Ok(value.bind(py).repr()?.to_string()) };
         Ok(format!(
             "plexure.Range({}, {}, {})",
             text(&self.start)?,
@@ -3912,7 +3934,11 @@ impl ExportOf {
                 ));
             }
         }
-        Ok(Self { path, width, height })
+        Ok(Self {
+            path,
+            width,
+            height,
+        })
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
@@ -3978,7 +4004,10 @@ fn items_of(value: &Bound<'_, PyAny>) -> Option<Vec<Py<PyAny>>> {
         return None;
     }
     let items = value.try_iter().ok()?;
-    items.map(|item| item.map(Bound::unbind)).collect::<PyResult<_>>().ok()
+    items
+        .map(|item| item.map(Bound::unbind))
+        .collect::<PyResult<_>>()
+        .ok()
 }
 
 /// What an axis of a job is given: a list of values, `Range(...)`, `ALL` or `RECENT`.
@@ -4072,9 +4101,10 @@ fn job(
         });
     }
     let base = match base {
-        Some(base) if !base.is_none() => Some(path_text(base).ok_or_else(|| {
-            PyTypeError::new_err("`base` is a str or a pathlib.Path")
-        })?),
+        Some(base) if !base.is_none() => Some(
+            path_text(base)
+                .ok_or_else(|| PyTypeError::new_err("`base` is a str or a pathlib.Path"))?,
+        ),
         _ => None,
     };
     global().jobs.push(JobDecl {
@@ -4094,7 +4124,9 @@ fn job(
 fn node_name(g: &Global, value: &Bound<'_, PyAny>) -> Result<String, String> {
     let Ok(node) = value.cast::<Node>() else {
         let shown = value.repr().map_or_else(|_| "?".into(), |r| r.to_string());
-        return Err(format!("{shown} is not a node: name the decorated function"));
+        return Err(format!(
+            "{shown} is not a node: name the decorated function"
+        ));
     };
     let node = node.get();
     if node.epoch != g.epoch || g.graph.nodes.get(node.id.0).is_none() {
@@ -4117,9 +4149,9 @@ fn axis_key(
         let parameter = parameter.get();
         let id = *parameter.id.lock().unwrap_or_else(PoisonError::into_inner);
         return match id {
-            Some(parameter_id) if parameter.epoch == g.epoch => {
-                Ok(ParamKey::Explicit { parameter: parameter_id })
-            }
+            Some(parameter_id) if parameter.epoch == g.epoch => Ok(ParamKey::Explicit {
+                parameter: parameter_id,
+            }),
             _ => Err(format!(
                 "{} is bound to no input of any node, so no job can vary it",
                 parameter.__repr__()

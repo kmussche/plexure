@@ -90,6 +90,7 @@ def node(
     version: str | None = None,
     confirm: bool = False,
     lazy: bool = False,
+    worker: str | None = None,
 ) -> _NodeDecorator:
     """Turn a function into a node of the global compute graph.
 
@@ -110,6 +111,11 @@ def node(
     the data storage. ``"file"`` says the latter, ``"inline"`` keeps arrays and
     structured data in the database and ``"compress"`` compresses the files of
     arrays, images and the arrays and images in structured data.
+
+    With ``worker="name"`` it is computed in a worker process of its own, which the
+    nodes of the same name share: a crash in it leaves the rest running. The results
+    of other workers are copied to it, and its own from it, which objects such as a
+    ``Gst.Pipeline`` cannot be; nodes passing those around need the same name.
 
     With ``confirm=True`` the user has to confirm every call of the function;
     until then it, and what depends on it, does not run. Stored results are used
