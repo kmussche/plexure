@@ -466,8 +466,8 @@ fn can_move(app: &PlexureApp, id: ScopeId, parent: Option<ScopeId>) -> bool {
 /// it is seen while the section is closed.
 pub(crate) fn section_title(app: &PlexureApp) -> String {
     match app.selected_scope() {
-        Some(scope) => format!("{} Scopes · {}", icons::SCOPE, scope.path),
-        None => format!("{} Scopes", icons::SCOPE),
+        Some(scope) => format!("Scopes · {}", scope.path),
+        None => "Scopes".to_owned(),
     }
 }
 
@@ -634,7 +634,7 @@ pub(crate) fn tabs(app: &mut PlexureApp, ui: &mut Ui) {
 /// The row of a tab: a click brings it to the front, a drag onto a scope of the
 /// tree moves it.
 fn tab_row(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab, scope: ScopeId, title: &str) {
-    let front = app.docking.visible(tab);
+    let front = app.docking.was_in_front(tab);
     let path = app.scope(scope).map(|s| s.path.clone()).unwrap_or_default();
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
@@ -653,7 +653,7 @@ fn tab_row(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab, scope: ScopeId, title: 
              with the values of that scope"
         ));
         if row.clicked() {
-            app.docking.focus(tab);
+            app.focusing = Some(tab.clone());
             ui.ctx().request_repaint();
         }
         row.dnd_set_drag_payload(Drag::Tab(tab.clone()));
@@ -663,8 +663,8 @@ fn tab_row(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab, scope: ScopeId, title: 
             close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "close tab"));
             if close.clicked() {
                 app.close(tab);
-                app.sync_dock();
                 ui.close();
+                ui.ctx().request_repaint();
             }
         });
     });

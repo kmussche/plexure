@@ -62,8 +62,6 @@ pub(crate) const PIN: &str = "📌";
 pub(crate) const DUPLICATE: &str = "🗐";
 /// A title of its own.
 pub(crate) const RENAME: &str = "✏";
-/// Named sets of parameter values.
-pub(crate) const SCOPE: &str = "📑";
 
 // The navigation of interactive plots.
 pub(crate) const HOME: &str = "🏠";
@@ -127,5 +125,4 @@ pub(crate) const ALL: &[&str] = &[
     RECENT,
     PIN,
     DUPLICATE,
-    SCOPE,
 ];

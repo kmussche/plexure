@@ -215,6 +215,8 @@ pub(crate) struct Docking {
     floating: Vec<(SurfaceIndex, Pos2, Vec2)>,
     /// The tab of the file browser is being dragged.
     dragging_files: bool,
+    /// The tabs in front when they were last drawn.
+    in_front: Vec<Tab>,
     /// The tab which has the whole window, with no other tab, nor toolbar.
     pub fullscreen: Option<Tab>,
 }
@@ -227,6 +229,7 @@ impl Default for Docking {
             files_width: FILES_WIDTH,
             floating: Vec::new(),
             dragging_files: false,
+            in_front: Vec::new(),
             fullscreen: None,
         }
     }
@@ -246,7 +249,14 @@ impl Docking {
         })
     }
 
-    /// Brings a tab to the front of its group.
+    /// Whether the tab was in front when the tabs were last drawn: what a
+    /// tab asks while it is drawn, as the layout is taken out then.
+    pub fn was_in_front(&self, tab: &Tab) -> bool {
+        self.in_front.contains(tab)
+    }
+
+    /// Brings a tab to the front of its group. Not while the tabs are drawn:
+    /// a tab asks with [`PlexureApp::focusing`].
     pub fn focus(&mut self, tab: &Tab) {
         if let Some(path) = self.state.find_tab(tab) {
             // The path was just found.
@@ -796,6 +806,9 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         // Closed, or of another file.
         end_fullscreen(app, ui.ctx());
     }
+    let tabs = app.docking.state.iter_all_tabs().map(|(_, tab)| tab);
+    let in_front = tabs.filter(|tab| app.docking.visible(tab)).cloned();
+    app.docking.in_front = in_front.collect();
     // Taken out, as drawing the tabs needs the app.
     let mut state = std::mem::replace(&mut app.docking.state, DockState::new(Vec::new()));
     let before = state.clone();
@@ -841,6 +854,9 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     app.docking.note(ui.ctx());
     if let Some(tab) = toggled {
         begin_fullscreen(app, ui.ctx(), tab);
+    }
+    if let Some(tab) = app.focusing.take() {
+        app.docking.focus(&tab);
     }
     for tab in closed {
         app.close(&tab);

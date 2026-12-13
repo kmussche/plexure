@@ -198,15 +198,18 @@ fn section(
     let mut clicked = false;
     let right = ui.cursor().left() + width;
     let header = state.show_header(ui, |ui| {
-        ui.set_max_width(right - ui.cursor().left());
-        let name = title.trim_start_matches(|c: char| !c.is_alphabetic());
-        let label = egui::Label::new(egui::RichText::new(title).strong())
-            .truncate()
-            .sense(egui::Sense::click());
-        let response = ui.add(label);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-        clicked = response.clicked();
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| buttons(app, ui));
+        // A child of that width: `set_max_width` here would put the cursor
+        // back to the start of the row, and the title over the triangle.
+        let size = egui::vec2(right - ui.cursor().left(), ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(size, *ui.layout(), |ui| {
+            let label = egui::Label::new(egui::RichText::new(title).strong())
+                .truncate()
+                .sense(egui::Sense::click());
+            let response = ui.add(label);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+            clicked = response.clicked();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| buttons(app, ui));
+        });
     });
     let mut header = header;
     if clicked {

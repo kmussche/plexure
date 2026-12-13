@@ -6934,6 +6934,36 @@ fn a_tab_is_dragged_from_the_tabs_section_to_a_scope() {
 }
 
 #[test]
+fn a_click_in_the_tabs_section_brings_the_tab_to_the_front() {
+    let (_mock, mut harness) = tab_values_graph();
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    let tab = Tab::Table(Target::result("curves"));
+    harness
+        .get_by_role_and_label(Role::Tab, &titled("Graph"))
+        .click();
+    steps(&mut harness);
+    assert!(!harness.state().docking.visible(&tab));
+    harness.get_by_label("go to tab 📋 curves").click();
+    steps(&mut harness);
+    assert!(harness.state().docking.visible(&tab));
+    assert!(harness.state().docking.was_in_front(&tab));
+}
+
+#[test]
+fn the_titles_of_the_sections_are_beside_their_triangles() {
+    let (_mock, mut harness) = tab_values_graph();
+    steps(&mut harness);
+    // What a section shows starts where its header does, at the triangle.
+    let left = harness.get_by_label("No result tabs open").rect().left();
+    let indent = harness.ctx.global_style().spacing.indent;
+    for name in ["Scopes · Default", "Parameters", "Nodes", "Tabs"] {
+        let title = harness.get_by_role_and_label(Role::Button, name);
+        assert!(title.rect().left() >= left + indent - 0.5, "{name}");
+    }
+}
+
+#[test]
 fn a_tab_is_moved_and_closed_from_its_row_in_the_tabs_section() {
     let (_mock, mut harness) = tab_values_graph();
     harness.get_by_label("show table of curves").click();

@@ -10,7 +10,7 @@ for that tab only.
 To compare plots for two values of ``frequency``, use "Duplicate tab" (🗐 in the bar of a
 plot's tab, or right-click the tab): the copy fixes ``frequency`` and the other values
 for itself ("📌 Values"), whatever the inputs say. For a set of values to keep, with a
-name, make a scope ("📑 Scopes" beside "Reset" in the inputs): say "fast" with
+name, make a scope ("+ Scope" in the header of Parameters): say "fast" with
 ``frequency`` 5 and ``points`` 50, which the outputs and tabs opened from there show,
 while the root keeps its values.
 

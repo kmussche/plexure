@@ -367,6 +367,8 @@ pub struct PlexureApp {
     scopes: scopes::Scopes,
     /// The tab "Duplicate tab" was chosen for, while drawing.
     duplicating: Option<Tab>,
+    /// A tab which a tab asked to bring to the front, done once they are drawn.
+    focusing: Option<Tab>,
     /// The latest snapshot awaits being told what to restore.
     restore_due: bool,
     persistence: Persistence,
@@ -444,6 +446,7 @@ impl Default for PlexureApp {
             contexts: tab_values::Contexts::default(),
             scopes: scopes::Scopes::default(),
             duplicating: None,
+            focusing: None,
             restore_due: false,
             persistence: Persistence::default(),
         }
