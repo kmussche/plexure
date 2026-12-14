@@ -31,3 +31,7 @@ None.
 ## Out of scope
 
 Other grids of the Control tab, unless they have the same column of boxes.
+
+## Done
+
+As planned.

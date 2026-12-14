@@ -5631,6 +5631,26 @@ fn a_call_asked_for_by_an_override_can_be_confirmed() {
 }
 
 #[test]
+fn the_name_of_a_parameter_follows_its_box() {
+    let mut g = GraphBuilder::new();
+    let k = plexure_core::Input {
+        name: "k".into(),
+        ty: "int".into(),
+        binding: Binding::Implicit,
+        default: None,
+        choices: None,
+        transform: None,
+        overrides: Vec::new(),
+    };
+    g.add_node("n", None, vec![k], "int").unwrap();
+    let (_mock, harness) = connected(g.build().unwrap());
+    let ticked = harness.get_by_label("set n.k").rect();
+    let name = harness.get_by_label("n.k").rect();
+    let gap = name.left() - ticked.right();
+    assert!((0.0..=12.0).contains(&gap), "{gap}");
+}
+
+#[test]
 fn lazy_nodes_are_computed_for_their_tabs_or_on_request() {
     let mut g = GraphBuilder::new();
     let config = g.add_node("config", None, vec![], "dict").unwrap();

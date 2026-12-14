@@ -386,6 +386,8 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
     egui::Grid::new("inputs")
         .num_columns(3)
         .striped(true)
+        // Else the column of the boxes is as wide as an input.
+        .min_col_width(0.0)
         .show(ui, |ui| {
             for param in params {
                 let key = param.key;
