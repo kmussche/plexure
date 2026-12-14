@@ -32,6 +32,26 @@ pub struct Confirmation {
     pub params: Vec<RunParam>,
 }
 
+/// A call which is going to be run without the user doing anything, but has
+/// not started.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Upcoming {
+    pub node: NodeId,
+    /// A node upstream it waits for; `None` if it only waits for a place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<NodeId>,
+    /// Those upstream of the node, as far as they have a value.
+    #[serde(default)]
+    pub params: Vec<RunParam>,
+    /// As in [`Run`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+    #[serde(default)]
+    pub context: RunContext,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+
 /// A computation that is underway.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Run {
@@ -240,6 +260,9 @@ pub struct Snapshot {
     /// parameters among them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub confirmations: Vec<Confirmation>,
+    /// What is queued or waits for what is upstream of it, in that order.
+    #[serde(default)]
+    pub upcoming: Vec<Upcoming>,
     #[serde(default)]
     pub flushes: Flushes,
     #[serde(default)]

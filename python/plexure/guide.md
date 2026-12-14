@@ -102,8 +102,8 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
 - Dicts, lists and the like are printed as text. `--tree` lists their parts, numbered,
   and `--at 1.0` shows a part by those numbers, also a data frame or image inside.
 - `logs` prints what `logging` recorded (`--node`, `--level warning`, `--tail 50`),
-  `runs` the runs which ended, with their parameter values and duration, and those
-  underway, and how many wait for a place.
+  `runs` the runs which ended, with their parameter values and duration, those
+  underway, and those still to start: queued for a place, or waiting for a node upstream.
 - `wait [NODE]` waits for a node or all. `reload` imports the file again; other commands
   do that by themselves when the file changed, but not for modules it imports.
 - Waiting ends after `--timeout SECONDS` (60), and computing goes on.

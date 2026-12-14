@@ -6,7 +6,7 @@ use crate::records::Update;
 use crate::spinner::spinner;
 use crate::{PlexureApp, icons};
 use egui::{Align, Layout, RichText, Ui};
-use plexure_core::{Confirmation, NodeId, NodeState, Outcome, Run, RunContext, RunParam, RunRecord};
+use plexure_core::{Upcoming, Confirmation, NodeId, NodeState, Outcome, Run, RunContext, RunParam, RunRecord};
 use plexure_core::{ROOT_CONTEXT, UiAction, time_of_day};
 
 pub type RunUpdate = Update<RunRecord>;
@@ -17,7 +17,11 @@ const VALUE_LENGTH: usize = 30;
 pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     let blocked = blocked(app);
     let ended = app.runs.iter().next().is_some();
-    if app.snapshot.running.is_empty() && blocked.is_empty() && !ended {
+    if app.snapshot.running.is_empty()
+        && app.snapshot.upcoming.is_empty()
+        && blocked.is_empty()
+        && !ended
+    {
         ui.weak("none");
         return;
     }
@@ -47,6 +51,10 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
                 if blocked_row(app, ui, call) {
                     confirm = Some((call.run, call.context));
                 }
+            }
+            // What is still to start, in the order it will.
+            for call in &app.snapshot.upcoming {
+                upcoming_row(app, ui, call);
             }
             // The latest first.
             let mut running: Vec<&Run> = app.snapshot.running.iter().collect();
@@ -169,6 +177,23 @@ fn blocked_row(app: &PlexureApp, ui: &mut Ui, call: &Confirmation) -> bool {
     parameters(ui, &call.params, None);
     ui.end_row();
     confirmed
+}
+
+/// A call which is still to start: queued for a place, or waiting for what is
+/// upstream of it.
+fn upcoming_row(app: &PlexureApp, ui: &mut Ui, call: &Upcoming) {
+    let name = node_name(app, call.node);
+    let state = match call.waits_for {
+        None => "queued".to_owned(),
+        Some(other) => format!("waiting for {}", node_name(app, other)),
+    };
+    let place = app.run_context_name(call.context, call.hidden);
+    name_cell(ui, name, &state, &format!("For {place}"));
+    ui.weak(state);
+    ui.label("");
+    ui.label("");
+    parameters(ui, &call.params, call.job.as_deref());
+    ui.end_row();
 }
 
 /// A computation underway; whether it was asked to stop.

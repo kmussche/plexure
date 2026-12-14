@@ -101,7 +101,7 @@ pub use select::{
 };
 pub use shapes::{Shape, parse_color};
 pub use state::{
-    Confirmation, ContextSnapshot, Demand, NodeAction, OpenSession, PyodideMode, Run, ScopeSnapshot, Snapshot,
+    Confirmation, ContextSnapshot, Demand, NodeAction, OpenSession, PyodideMode, Run, ScopeSnapshot, Snapshot, Upcoming,
     StoredTable, Storing,
 };
 pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};

@@ -672,6 +672,7 @@ pub fn logs(
 pub fn runs(target: &Target, tail: usize, json: bool) -> Result<u8, String> {
     match answer_of(target, Command::Runs { tail })? {
         Answer::Runs {
+            upcoming,
             running,
             ended,
             max_runs,
@@ -679,16 +680,23 @@ pub fn runs(target: &Target, tail: usize, json: bool) -> Result<u8, String> {
         } if json => {
             let queue = serde_json::json!({"max_runs": max_runs, "queued": queued});
             print_json(
-                &serde_json::json!({"running": running, "ended": ended, "queue": queue}),
+                &serde_json::json!({
+                    "upcoming": upcoming,
+                    "running": running,
+                    "ended": ended,
+                    "queue": queue,
+                }),
             );
         }
         Answer::Runs {
+            upcoming,
             running,
             ended,
             max_runs,
             queued,
         } => {
-            print(&command::render_runs(&running, &ended, &TimeZone::system()));
+            let zone = TimeZone::system();
+            print(&command::render_runs(&upcoming, &running, &ended, &zone));
             if let Some(line) = command::queue_line(max_runs, queued) {
                 print(&format!("{line}\n"));
             }

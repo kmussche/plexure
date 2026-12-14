@@ -38,3 +38,7 @@ started. `egui_kittest`: the rows, gone once started.
 ## Docs
 
 Spec (Runs).
+
+## Done
+
+As planned.

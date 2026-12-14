@@ -217,3 +217,75 @@ fn the_engine_of_a_browser_runs_one_at_a_time() {
     assert_eq!(e.max_runs(), 1);
     assert!(Engine::default().max_runs() > DEFAULT_MAX_RUNS);
 }
+
+/// What is still to start: `(node, waits for)`.
+fn upcoming(e: &Engine) -> Vec<(usize, Option<usize>)> {
+    let entries = e.upcoming().into_iter();
+    entries
+        .map(|(_, call)| (call.node.0, call.waits_for.map(|n| n.0)))
+        .collect()
+}
+
+#[test]
+fn what_is_queued_and_what_waits_upstream_is_listed() {
+    let mut e = limited(chain(), 1, &[], &[]);
+    assert_eq!(runs(&mut e), [(0, 0)]);
+    // `up` waits for a place, `down` for `up`.
+    assert_eq!(upcoming(&e), [(1, None), (2, Some(1))]);
+    assert_eq!(next(&mut e), [1]);
+    assert_eq!(upcoming(&e), [(2, Some(1))]);
+    assert_eq!(next(&mut e), [2]);
+    assert_eq!(upcoming(&e), []);
+}
+
+#[test]
+fn what_is_queued_is_listed_in_the_order_it_starts() {
+    let mut e = limited(independent(), 1, &["n3"], &["n4", "n3"]);
+    assert_eq!(runs(&mut e), [(0, 3)]);
+    let listed: Vec<usize> = upcoming(&e).into_iter().map(|(node, _)| node).collect();
+    let mut started = Vec::new();
+    for _ in 0..listed.len() {
+        started.extend(next(&mut e));
+    }
+    assert_eq!(listed, started);
+    assert_eq!(listed, [4, 0, 1, 2]);
+}
+
+#[test]
+fn what_waits_for_a_confirmation_upstream_is_listed_but_not_the_call_itself() {
+    let mut g = GraphBuilder::new();
+    let up = g.add_node("up", None, vec![], "float").unwrap();
+    let from = input("u", "float", Binding::Node { node: up });
+    g.add_node("down", None, vec![from], "float").unwrap();
+    g.nodes[up.0].confirm = true;
+    let e = limited(g.build().unwrap(), 1, &[], &[]);
+    // `up` is among the confirmations.
+    assert_eq!(e.confirmations().len(), 1);
+    assert_eq!(upcoming(&e), [(1, Some(0))]);
+}
+
+#[test]
+fn what_is_missing_a_value_is_not_listed() {
+    let mut g = GraphBuilder::new();
+    let x = input("x", "float", Binding::Implicit);
+    let up = g.add_node("up", None, vec![x], "float").unwrap();
+    let from = input("u", "float", Binding::Node { node: up });
+    g.add_node("down", None, vec![from], "float").unwrap();
+    let e = limited(g.build().unwrap(), 1, &[], &[]);
+    assert_eq!(upcoming(&e), []);
+}
+
+#[test]
+fn contexts_sharing_a_call_list_it_once() {
+    let mut e = limited(chain(), 1, &[], &[]);
+    e.set_context(
+        1,
+        ROOT,
+        BTreeMap::new(),
+        Priority::Foreground,
+        BTreeSet::new(),
+    )
+    .unwrap();
+    e.set_demand_in(1, &names(&["down"]));
+    assert_eq!(upcoming(&e), [(1, None), (2, Some(1))]);
+}

@@ -11,7 +11,7 @@ use crate::database::{self, Inventory, TableKind};
 use crate::engine::{NodeState, Origin};
 use crate::graph::{Binding, Direction, EdgeKind, Graph, NodeId, ParamKey, Query, Vertex};
 use crate::clock::{TimeZone, time_of_day, time_of_day_millis};
-use crate::history::{Outcome, RunRecord};
+use crate::history::{Outcome, RunParam, RunRecord};
 use crate::image::{ImageContent, ImageInfo};
 use crate::logs::LogRecord;
 use crate::protocol::Output;
@@ -537,6 +537,9 @@ pub enum Answer {
     },
     Logs(Vec<LogRecord>),
     Runs {
+        /// What is queued or waits for what is upstream of it.
+        #[serde(default)]
+        upcoming: Vec<UpcomingReport>,
         running: Vec<RunningReport>,
         ended: Vec<RunRecord>,
         /// As in [`Report`].
@@ -552,6 +555,20 @@ pub enum Answer {
     Stopped,
     /// Why the command was not done.
     Error(String),
+}
+
+/// A call which is still to start, see [`crate::Upcoming`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UpcomingReport {
+    pub node: String,
+    /// The node upstream it waits for; `None` if it only waits for a place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<String>,
+    /// Those upstream of the node, as far as they have a value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<RunParam>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
 }
 
 /// Where the computation of a node stands, see [`NodeState`].
@@ -1454,6 +1471,7 @@ pub fn whereabouts(run: &Run) -> String {
 
 /// The runs, those underway last.
 pub fn render_runs(
+    upcoming: &[UpcomingReport],
     running: &[RunningReport],
     ended: &[RunRecord],
     zone: &TimeZone,
@@ -1500,6 +1518,21 @@ pub fn render_runs(
             "underway  {}  for {:.0} s{progress}{stale}{job}{whereabouts}",
             run.node, run.elapsed_secs
         );
+    }
+    for call in upcoming {
+        let job = call
+            .job
+            .as_ref()
+            .map_or_else(String::new, |s| format!("  [job {s}]"));
+        let line = match &call.waits_for {
+            None => format!("queued    {}({})", call.node, describe_values(&call.params)),
+            Some(other) => format!(
+                "waiting   {}({})  for {other}",
+                call.node,
+                describe_values(&call.params)
+            ),
+        };
+        let _ = writeln!(text, "{line}{job}");
     }
     text
 }

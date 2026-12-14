@@ -380,3 +380,18 @@ fn an_override_which_does_not_reach_a_confirm_node_shares_its_call() {
     finish(&mut e);
     assert!(matches!(e.node_states()[2], NodeState::Done { .. }));
 }
+
+#[test]
+fn what_waits_for_an_overridden_result_says_so() {
+    let mut e = solving(false, false, "fast");
+    // `solve`, for the override and for the user's values.
+    let ran = requested(&mut e);
+    assert_eq!(ran.len(), 2);
+    // Only the overridden one is what `compare` waits for.
+    e.done(ran[1].0, output("x"));
+    let listed = e.upcoming();
+    assert_eq!(listed.len(), 1);
+    let (context, call) = &listed[0];
+    assert_eq!((call.node.0, *context), (COMPARE, ROOT));
+    assert_eq!(call.waits_for, Some(NodeId(SOLVE)));
+}

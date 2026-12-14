@@ -2917,6 +2917,16 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
         max_runs: state.runs_at_once(),
         max_runs_fixed: state.max_runs_fixed,
         queued: shown.engine().queued(),
+        upcoming: shown
+            .engine()
+            .upcoming()
+            .into_iter()
+            .map(|(context, mut upcoming)| {
+                upcoming.job = shown.jobs.label(context).map(str::to_owned);
+                upcoming.context = run_context(shown, client, context);
+                upcoming
+            })
+            .collect(),
         computes_browser_nodes: state.place != Place::Server,
         params: shown.engine().params(),
         selected: shown.engine().selected().to_vec(),
@@ -2948,14 +2958,7 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
             .running_marked(
                 now,
                 |context| shown.jobs.label(context).map(str::to_owned),
-                |context| {
-                    let own = client.and_then(|c| shown.contexts.client_id(c, context));
-                    match own {
-                        _ if context == shown.contexts.main() => RunContext::Root,
-                        Some(id) => RunContext::Own(id),
-                        None => RunContext::Other,
-                    }
-                },
+                |context| run_context(shown, client, context),
             )
             .into_iter()
             .map(|mut run| {
@@ -2969,6 +2972,16 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
             .unwrap_or_default(),
         jobs: shown.job_statuses(),
         scopes: shown.scopes.snapshots(shown.engine()),
+    }
+}
+
+/// How `client` can speak of the context of a run.
+fn run_context(shown: &Computed, client: Option<u64>, context: ContextId) -> RunContext {
+    let own = client.and_then(|c| shown.contexts.client_id(c, context));
+    match own {
+        _ if context == shown.contexts.main() => RunContext::Root,
+        Some(id) => RunContext::Own(id),
+        None => RunContext::Other,
     }
 }
 

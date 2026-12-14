@@ -5,7 +5,7 @@ use crate::session::Session;
 use crate::web;
 use plexure_core::command::{
     self, Answer, Command, Content, ContentQuery, Envelope, Info, NodeCommand, Report,
-    RunningReport, SessionKind, ShowWith, Status, TableRows, ValuePart,
+    RunningReport, SessionKind, ShowWith, Status, TableRows, UpcomingReport, ValuePart,
 };
 use plexure_core::table::MAX_PAGE;
 use plexure_core::{
@@ -487,7 +487,22 @@ fn runs(session: &Session, tail: usize) -> Answer {
             whereabouts: command::whereabouts(run),
         })
         .collect();
+    let name = |id: NodeId| {
+        let node = snapshot.graph.node(id);
+        node.map_or_else(String::new, |n| n.name.clone())
+    };
+    let upcoming = snapshot
+        .upcoming
+        .iter()
+        .map(|call| UpcomingReport {
+            node: name(call.node),
+            waits_for: call.waits_for.map(name),
+            params: call.params.clone(),
+            job: call.job.clone(),
+        })
+        .collect();
     Answer::Runs {
+        upcoming,
         running,
         ended,
         max_runs: snapshot.max_runs,

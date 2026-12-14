@@ -62,8 +62,9 @@ pub(super) struct Queue {
     /// The calls which were confirmed and wait for a place: they are not asked
     /// about again.
     confirmed: HashSet<Instance>,
-    /// How many instances were left waiting by the last pass.
-    left: usize,
+    /// The instances left waiting by the last pass, in the order in which
+    /// they would be given a place, each with the context which asked first.
+    left: Vec<(ContextId, Instance)>,
 }
 
 impl Default for Queue {
@@ -81,7 +82,7 @@ impl Queue {
             since: HashMap::new(),
             pass: 0,
             confirmed: HashSet::new(),
-            left: 0,
+            left: Vec::new(),
         }
     }
 
@@ -95,7 +96,12 @@ impl Queue {
 
     /// How many instances were ready but not given a place by the last pass.
     pub(super) fn left(&self) -> usize {
-        self.left
+        self.left.len()
+    }
+
+    /// Those instances, see [`Self::left`].
+    pub(super) fn waiting(&self) -> &[(ContextId, Instance)] {
+        &self.left
     }
 
     /// Notes that `instance` in `context` is ready to run.
@@ -137,10 +143,11 @@ impl Queue {
 
     /// The pass is over, and the instances `waiting` found no place: only
     /// those are remembered.
-    pub(super) fn settle(&mut self, waiting: &HashSet<Instance>) {
-        self.since.retain(|instance, _| waiting.contains(instance));
-        self.confirmed.retain(|instance| waiting.contains(instance));
-        self.left = waiting.len();
+    pub(super) fn settle(&mut self, waiting: Vec<(ContextId, Instance)>) {
+        let waits: HashSet<&Instance> = waiting.iter().map(|(_, instance)| instance).collect();
+        self.since.retain(|instance, _| waits.contains(instance));
+        self.confirmed.retain(|instance| waits.contains(instance));
+        self.left = waiting;
         self.pass += 1;
     }
 
@@ -177,7 +184,7 @@ mod tests {
         queue.push(0, instance(2), None, Vec::new());
         let ready = queue.take();
         assert_eq!(ready[0].since, ready[1].since);
-        queue.settle(&HashSet::from([instance(2)]));
+        queue.settle(vec![(0, instance(2))]);
         assert_eq!(queue.left(), 1);
         // Younger ones come after, the one which waited does not start over.
         queue.push(0, instance(3), None, Vec::new());

@@ -1163,11 +1163,17 @@ the tree is the session's, the same in every UI.
 The Runs view is a table with per row the node, its status, the time of day the run
 started (in the time zone of whoever looks: of the browser in the web UI, of the system in
 the native UI and on the command line; the times of log records likewise, and `--json` has
-them as `started_ms` and `time_ms`, milliseconds since the Unix epoch), how long it took and the parameters upstream of the node, as `name=value` with
-the values as they were entered when it started (`unset` without one; long values are cut
-off, and hovering shows all of them). First come the calls waiting to be confirmed (with a
-"Confirm" button), then the runs underway and then those which ended, each with the latest
-first. A run underway has a spinner, for some a progress bar and a "Cancel" button, and
+them as `started_ms` and `time_ms`, milliseconds since the Unix epoch), how long it took
+and the parameters upstream of the node, as `name=value` with the values as they were
+entered when it started (`unset` without one; long values are cut off, and hovering shows
+all of them). First come the calls waiting to be confirmed (with a "Confirm" button), then
+what is going to run without the user doing anything: the calls "queued" for a free place,
+in the order in which they get one, then the nodes "waiting for" a node upstream, upstream
+first (also one which itself waits to be confirmed). Then the runs underway and then those
+which ended, each with the latest first. What is still to start is listed once for every
+call, of every context, without a start and a duration; nodes missing a value, those
+downstream of a failure or a cancelled run, idle lazy nodes and those a browser computes are
+not listed. `plexure runs` lists these too (`upcoming` with `--json`). A run underway has a spinner, for some a progress bar and a "Cancel" button, and
 says if it is stale or "cancelling…". Hovering its node says where it is: which worker it
 was sent to, how long ago, and for which context: the parameters, a scope, a tab with values
 of its own, a context of the command line or a job, or an override of one of those (so

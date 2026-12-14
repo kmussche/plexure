@@ -17,7 +17,7 @@ use crate::graph::{
     Binding, BranchSource, Conditional, Direction, EdgeKind, Graph, Input, NodeId, ParamId,
     ParamKey, Vertex,
 };
-use crate::history::{Outcome, RunParam};
+use crate::history::{Outcome, RunContext, RunParam};
 use crate::protocol::{
     AnnotationForm, Arg, Displayed, Failure, Output, ParamArg, Request, RunId, StoreTo, Written,
 };
@@ -38,7 +38,7 @@ use crate::saved::SavedValue;
 use crate::select::{
     self, CellValue, Mark, PickedRow, RowQuery, SavedSelection, Selected, TableRef,
 };
-use crate::state::{Confirmation, StoredTable};
+use crate::state::{Confirmation, StoredTable, Upcoming};
 use crate::table::{Page, PageQuery};
 use crate::value::{Kind, Limits};
 use chosen::{Choice, Chosen};
@@ -564,6 +564,104 @@ impl Engine {
             }
         }
         found
+    }
+
+    /// What is going to run without the user doing anything: the calls ready
+    /// but for a place, in the order they would get one, then those waiting
+    /// for a node upstream, upstream first. One per instance, of every
+    /// context; each with the context which shows it.
+    pub fn upcoming(&self) -> Vec<(ContextId, Upcoming)> {
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        let upcoming = |context: ContextId, node: NodeId, waits_for: Option<NodeId>| {
+            let entry = Upcoming {
+                node,
+                waits_for,
+                params: self.run_params_in(context, node),
+                job: None,
+                context: RunContext::Root,
+                hidden: self.contexts.is_hidden(context),
+            };
+            (self.contexts.visible(context), entry)
+        };
+        for (context, instance) in self.queue.waiting() {
+            let pending = self.instances.state_of(instance) == Some(&NodeState::Pending);
+            if pending && seen.insert(instance.clone()) {
+                found.push(upcoming(*context, instance.node, None));
+            }
+        }
+        let mut ids = self.contexts.ids();
+        ids.sort_by_key(|&c| (self.contexts.is_hidden(c), c != self.main, c));
+        let mut later = Vec::new();
+        // Of what is no instance yet, by what would be listed.
+        let mut unresolved = Vec::new();
+        for context in ids.into_iter().filter(|&c| !self.dormant(c)) {
+            let order = self.chosen.graph(context).topological_order();
+            for (position, &node) in order.iter().enumerate() {
+                let waits_for = match *self.instances.state_in(context, node) {
+                    NodeState::Blocked { node: asked, .. } if asked != node => Some(asked),
+                    NodeState::Pending => self.awaited(context, node),
+                    _ => continue,
+                };
+                let entry = match self.instances.instance_in(context, node) {
+                    Some(instance) if !seen.insert(instance.clone()) => continue,
+                    Some(_) => upcoming(context, node, waits_for),
+                    None => {
+                        let entry = upcoming(context, node, waits_for);
+                        let listed = (node, entry.1.params.clone());
+                        if unresolved.contains(&listed) {
+                            continue;
+                        }
+                        unresolved.push(listed);
+                        entry
+                    }
+                };
+                later.push((position, entry));
+            }
+        }
+        later.sort_by_key(|(position, _)| *position);
+        found.extend(later.into_iter().map(|(_, entry)| entry));
+        found
+    }
+
+    /// A node `node` takes something from which is not there yet but on its
+    /// way, one giving it data rather than one which only comes before it.
+    fn awaited(&self, context: ContextId, node: NodeId) -> Option<NodeId> {
+        let graph = self.chosen.graph(context);
+        let underway = |context: ContextId, from: NodeId| {
+            matches!(
+                self.instances.state_in(context, from),
+                NodeState::Pending | NodeState::Running { .. } | NodeState::Blocked { .. }
+            )
+        };
+        // What an input overriding parameters takes is in a context below.
+        let overridden = |from: NodeId| {
+            graph.nodes()[node.0]
+                .inputs
+                .iter()
+                .filter_map(overrides_of)
+                .any(|overrides| {
+                    self.contexts.ids().into_iter().any(|below| {
+                        self.contexts.get(below).is_some_and(|c| {
+                            c.parent == context && c.overrides.as_ref() == Some(&overrides)
+                        }) && underway(below, from)
+                    })
+                })
+        };
+        let sources = |carrying: bool| {
+            graph
+                .incoming(Vertex::Node(node))
+                .filter(move |e| e.kind.orders() && e.kind.carries_result() == carrying)
+                .filter(|e| e.kind != EdgeKind::Branch)
+                .filter_map(|e| Some((e.kind, e.nodes()?.0)))
+        };
+        sources(true)
+            .chain(sources(false))
+            .find(|&(kind, from)| match kind {
+                EdgeKind::Override => overridden(from),
+                _ => underway(context, from),
+            })
+            .map(|(_, from)| from)
     }
 
     /// For a hidden context: the node whose input overriding parameters waits
@@ -2890,7 +2988,7 @@ impl Engine {
     /// underway. Whether any was started.
     fn dispatch(&mut self) -> bool {
         let ready = self.queue.take();
-        let mut waiting = HashSet::new();
+        let mut waiting = Vec::new();
         let mut started = false;
         let free = self.queue.free(self.runs.active().count());
         // Only a lack of places makes the order matter.
@@ -2910,7 +3008,7 @@ impl Engine {
                 || (background && self.foreground_busy())
                 || !pending
             {
-                waiting.insert(ready.instance);
+                waiting.push((ready.context, ready.instance));
                 continue;
             }
             let id = ready.node();
@@ -2929,7 +3027,7 @@ impl Engine {
                 .set_of(&ready.instance, NodeState::Running { run });
             started = true;
         }
-        self.queue.settle(&waiting);
+        self.queue.settle(waiting);
         started
     }
 

@@ -5679,6 +5679,41 @@ fn the_name_of_a_parameter_follows_its_box() {
 }
 
 #[test]
+fn the_runs_tab_lists_what_is_still_to_start() {
+    let mut g = GraphBuilder::new();
+    let up = g.add_node("up", None, vec![], "int").unwrap();
+    let from = plexure_core::graph::Input {
+        name: "u".into(),
+        ty: "int".into(),
+        binding: plexure_core::graph::Binding::Node { node: up },
+        default: None,
+        choices: None,
+        transform: None,
+        overrides: Vec::new(),
+    };
+    g.add_node("down", None, vec![from], "int").unwrap();
+    g.add_node("other", None, vec![], "int").unwrap();
+    let graph = g.build().unwrap();
+    let (mock, mut harness) = connected(graph.clone());
+    // As after a reload, with one place from the start.
+    mock.update(|state| {
+        state.engine.set_max_runs(1);
+        state.set_graph(graph);
+    });
+    steps(&mut harness);
+    click_tab(&mut harness, "Runs");
+    steps(&mut harness);
+    harness.get_by_label("up: running");
+    harness.get_by_label("other: queued");
+    harness.get_by_label("down: waiting for up");
+    let run = mock.run_of(0);
+    finish(&mock, run, true);
+    steps(&mut harness);
+    harness.get_by_label("up: done");
+    assert!(!has(&harness, "down: waiting for up"));
+}
+
+#[test]
 fn runs_start_at_the_time_of_day_of_the_zone_shown_in() {
     let mut g = GraphBuilder::new();
     g.add_node("n", None, vec![], "int").unwrap();

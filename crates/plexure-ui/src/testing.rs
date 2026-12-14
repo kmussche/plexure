@@ -272,6 +272,10 @@ impl Mock {
             max_runs: state.max_runs,
             max_runs_fixed: state.max_runs_fixed,
             queued: state.engine.queued(),
+            upcoming: {
+                let calls = state.engine.upcoming().into_iter();
+                calls.map(|(_, call)| call).collect()
+            },
             confirmations: {
                 let main = state.engine.main();
                 let calls = state.engine.confirmations().into_iter();
