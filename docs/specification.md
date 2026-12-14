@@ -333,7 +333,8 @@ choices, and a `default` which the limits or choices do not allow.
   the field has up and down arrows, as buttons and as the arrow keys while it has focus.
   They add or subtract the step from the value there (without snapping to a grid) and stop
   at the limits. Without a value they start at `min` (up) or `max` (down), else at 0.
-- With choices the value is chosen from a dropdown, which also has "unset", by label. In a
+- With choices, and for a `bool`, the value is chosen from a dropdown, by label, which begins
+  with "Unset" and taking the value from above (see "Scopes"). In a
   list the label of a `str` is the string itself and of other values their `repr` (if that
   makes two look the same, all are `repr`s). The function gets the value. Results are kept
   by the value (see "Caching and persistence"), while what is restored after a reload or
@@ -1063,10 +1064,10 @@ results and of what a node displayed have no values of their own.
 
 - The bar at the top of such a tab says what it fixes (or "as in the parameters" while there
   is one scope, else "as in NAME") and has "📌 Values", which lists the parameters the
-  node's result may depend on (whichever branches are chosen) with a checkbox "fixed"
-  each. A fixed one has a field like that of the parameters (dropdown, checkboxes, text with
-  arrows, path picker, recent values), with what it is fixed to; the others show the value
-  of the scope. Ticking one fixes the value it has.
+  node's result may depend on (whichever branches are chosen), each with a control like
+  that of the parameters, whose three states are those of "Scopes" with the tab's scope as
+  the parent: it takes the scope's value ("Use parent"), is fixed to no value, or is fixed
+  to a value. "Set a value" fixes the value it has.
 - **Where a tab is.** It is made below the scope shown (selected in Control) when it is opened and
   stays there, whatever is shown later. "Move to scope…" in its context menu puts it below
   another scope, and so does dragging it from the Tabs section of Control onto a scope of the
@@ -1138,16 +1139,25 @@ the tree is the session's, the same in every UI.
   scope…" and "Close". Without such tabs it says so.
 - While there are several scopes, a line above the parameters says which is shown ("Values
   of Default/tuning").
-- Before the name of each parameter is a **box saying whether the scope shown sets it**,
-  also while there is only one scope. Unticked, the field shows the value in effect, grayed:
-  it cannot be changed there. Ticking sets that value in the scope (no value, where there
-  was none) and enables the field; unticking drops what the scope set, so that the value
-  comes from above again. A value from a scope above says so, with its path ("from
+- Each parameter's control says which of **three things** the scope shown does, also while
+  there is only one scope: it **takes the value from above** (that of the nearest scope above
+  which sets it, else the default), says there is **no value** (which keeps what depends on
+  it from being computed), or **sets one**.
+  - A dropdown (choices, flags and `bool`) begins with "Unset" and "Use parent: X" ("Use
+    default: X" where no scope above sets it); picking a value sets it, also the one which
+    was inherited. It can be opened in every state.
+  - Any other field has a button beside it, which shows the state and opens a menu of
+    "Set a value", "Unset" and "Use parent: X" or "Use default: X". While inherited the
+    field shows the value in effect and is disabled. "Set a value" gives the field what it
+    had before it was unset or inherited (kept while the UI runs, not saved), else the value
+    in effect; without either it is empty and has the keyboard focus. Typing into a field
+    which is unset sets it.
+  A value from a scope above says so beside the control, with its path ("from
   Default/tuning"), and while there are several scopes one which no scope sets says
-  "default". The others keep theirs. "↺ Reset" unticks all. A parameter which is not in use
-  (see "Conditional bindings") has its whole row dimmed, name and box too. The box of a
-  parameter a node has not said anything about yet, or returned `None` for, can only be
-  unticked. A value which is set otherwise, as by selecting a row, ticks the box.
+  "default". "↺ Reset" has the scope take everything from above. A parameter which is not in
+  use (see "Conditional bindings") has its whole row dimmed. Of a parameter a node has not
+  said anything about yet, or returned `None` for, only what the scope sets can be taken
+  back. A value which is set otherwise, as by selecting a row, is set in the scope.
 - The outputs show the nodes as computed with the scope's values, and what is done there
   (Recompute, Confirm, Run, opening a tab) is done in the scope. A tab opened from a scope
   is below it (see "Values per tab").
@@ -1449,7 +1459,8 @@ Computation happens "live": a node runs as soon as everything in its parameter s
 value (nodes without parameters run on load).
 
 - An input is filled on Enter or when leaving the field.
-- Every input has an explicit *unset* state; a `str` can also be set to `""`.
+- Every input has an explicit *unset* state, apart from taking the default (see "Scopes"); a
+  `str` can also be set to `""`.
 - Invalid input (such as `abc` for a `float`) marks the row red and counts as unset.
 - Inputs with a Python default value are prefilled with it. A shared parameter is
   prefilled if the defaults of the inputs bound to it agree. The `default` of a parameter
@@ -2578,7 +2589,7 @@ the message "unsupported data type: X".
 Subclasses of `enum.Enum` (also `IntEnum`, `StrEnum`, ...), of `enum.Flag` (also
 `IntFlag`) and `typing.Literal[...]` annotations can be parameters and node outputs.
 
-As a parameter the value is chosen from a dropdown, which also has "unset". Functions
+As a parameter the value is chosen from a dropdown. Functions
 receive the enum member or literal value itself.
 
 - Enums are listed by member name, without aliases, in the order of definition.

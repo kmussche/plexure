@@ -1099,17 +1099,27 @@ pub fn steps(harness: &mut Harness<'static, PlexureApp>) {
     harness.run_steps(4);
 }
 
-/// Ticks the box which has the scope set a parameter, if it is not ticked; a
-/// field cannot be used without. Does nothing where there is no box.
+/// Has the scope set a parameter which takes its value from above, as choosing
+/// "Set a value" does; its field cannot be used without. Does nothing where
+/// there is no such control.
 pub fn tick(harness: &mut Harness<'static, PlexureApp>, label: &str) {
     use egui_kittest::kittest::NodeT as _;
-    let name = format!("set {label}");
-    let unticked = (harness.query_by_label(&name))
-        .is_some_and(|b| b.accesskit_node().toggled() != Some(egui::accesskit::Toggled::True));
-    if unticked {
-        harness.get_by_label(&name).click();
-        steps(harness);
+    let name = format!("state of {label}");
+    let inherited = (harness.query_by_label(&name))
+        .and_then(|b| b.accesskit_node().value())
+        .is_some_and(|state| state.starts_with("use "));
+    if inherited {
+        choose_state(harness, label, "set a value");
     }
+}
+
+/// Chooses "set a value", "unset", "use parent" or "use default" in the menu of a
+/// parameter's field.
+pub fn choose_state(harness: &mut Harness<'static, PlexureApp>, label: &str, state: &str) {
+    harness.get_by_label(&format!("state of {label}")).click();
+    steps(harness);
+    harness.get_by_label(&format!("{label}: {state}")).click();
+    steps(harness);
 }
 
 pub fn type_into(harness: &mut Harness<'static, PlexureApp>, label: &str, text: &str) {

@@ -233,15 +233,16 @@ def expect_output(canvas, node: str, text: str, timeout: float | None = None):
 
 
 def tick(page: Page, canvas, parameter: str):
-    """Ticks the box of a parameter, if it is not: its field is disabled without."""
+    """Has the scope set a parameter, if it does not: its field is disabled without."""
     field = re.compile(re.escape(f'"{parameter}"'))
     expect(canvas).to_have_attribute("data-inputs", field)
-    box = f"set {parameter}"
-    # Mirrored only while it is not ticked.
-    if box in json.loads(canvas.get_attribute("data-inputs")):
-        click_at(page, canvas, "data-inputs", box)
-        unticked = re.compile(re.escape(f'"{box}"'))
-        expect(canvas).not_to_have_attribute("data-inputs", unticked)
+    button = f"set {parameter}"
+    # Mirrored only while the parameter is not set.
+    if button in json.loads(canvas.get_attribute("data-inputs")):
+        click_at(page, canvas, "data-inputs", button)
+        click_at(page, canvas, "data-choices", f"{parameter}: set a value")
+        inherited = re.compile(re.escape(f'"{button}"'))
+        expect(canvas).not_to_have_attribute("data-inputs", inherited)
         page.wait_for_timeout(200)  # the field is enabled on the next frame
 
 

@@ -37,7 +37,7 @@ set is built on `feat/plans-usage`, in pull request 18.
 | 05 | [Time zones](05-time-zones.md) | M | – | done |
 | 06 | [Float format in arrays](06-float-format-in-arrays.md) | S | – | done |
 | 07 | [Runs still to start](07-waiting-runs.md) | M | – | done |
-| 08 | [Parameter controls](08-parameter-controls.md) | L | 02 | ready |
+| 08 | [Parameter controls](08-parameter-controls.md) | L | 02 | done |
 
 Status is one of `ready`, `done`, `hold` (do not start). The set is built on one branch,
 `feat/plans-NAME`, with one pull request; its number goes here when it is opened. The

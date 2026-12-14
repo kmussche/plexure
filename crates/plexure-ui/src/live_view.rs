@@ -1,5 +1,6 @@
 //! The live view: the parameter and output tables.
 
+use crate::parameter_state::{Inherited, field_id, state_button};
 use crate::dock::Tab;
 use crate::help;
 use crate::highlight::tint;
@@ -12,7 +13,7 @@ use crate::value_view::{NotThere, Target};
 use crate::{Highlight, PlexureApp, Relation, Request, Selection, file_picker, pick_list};
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{
-    Align, Color32, Id, Key, Layout, PopupCloseBehavior, Rect, Response, RichText, Sense, Stroke,
+    Align, Color32, Key, Layout, PopupCloseBehavior, Rect, Response, RichText, Sense, Stroke,
     TextStyle, TextWrapMode, Ui, UiBuilder,
 };
 use plexure_core::database::unversioned;
@@ -384,10 +385,8 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
         return;
     }
     egui::Grid::new("inputs")
-        .num_columns(3)
+        .num_columns(2)
         .striped(true)
-        // Else the column of the boxes is as wide as an input.
-        .min_col_width(0.0)
         .show(ui, |ui| {
             for param in params {
                 let key = param.key;
@@ -426,11 +425,6 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                     .and_then(|source| app.snapshot.graph.node(source))
                     .map(|node| format!("waiting for the node `{}`", node.name));
                 let available = waiting.is_none() && unused_by.is_none();
-                if supported.is_some() {
-                    set_box(app, ui, &param, &label, available);
-                } else {
-                    ui.label("");
-                }
                 let named = name(
                     app,
                     ui,
@@ -453,10 +447,9 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                         named.on_hover_text(hint);
                     }
                 }
-                // Only what the scope sets can be changed.
-                let enabled = available && !app.offline && app.is_set(&param);
+                let enabled = !app.offline && app.connected();
                 let response = ui.add_enabled_ui(enabled, |ui| {
-                    scoped_editor(app, ui, &param, &label);
+                    scoped_editor(app, ui, &param, &label, available);
                 });
                 if let Some(why) = waiting.or(unused_by) {
                     response.response.on_hover_text(why);
@@ -467,42 +460,20 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
         });
 }
 
-/// The box saying whether the scope the inputs show sets a parameter. Ticking
-/// it sets the value in effect there, unticking takes it from above again.
-/// Without `available` there is nothing to set, but what is set can be undone.
-fn set_box(app: &mut PlexureApp, ui: &mut Ui, param: &Param, label: &str, available: bool) {
-    let set = app.is_set(param);
-    let mut on = set;
-    let enabled = (set || available) && !app.offline && app.connected();
-    let response = ui.add_enabled(enabled, egui::Checkbox::without_text(&mut on));
-    let name = format!("set {label}");
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, &name));
-    if !set {
-        // For browser tests, which tick it before they type.
-        app.input_rects.push((name, response.rect));
-    }
-    let hint = match (set, app.several_scopes()) {
-        (true, true) => "Set in this scope. Untick to take it from above.",
-        (true, false) => "Set. Untick for the default.",
-        (false, true) => "Not set in this scope. Tick to set it here.",
-        (false, false) => "Not set. Tick to set it.",
-    };
-    if response.on_hover_text(hint).changed() {
-        let key = param.key;
-        if on {
-            app.enter(ui.ctx(), &Dest::Root, key, param.state.text.clone());
-        } else {
-            app.unset_parameter(ui.ctx(), key);
-        }
-    }
-}
-
 /// The field of a parameter in the scope the inputs show, with where the value
 /// comes from if the scope does not set it.
-fn scoped_editor(app: &mut PlexureApp, ui: &mut Ui, param: &Param, label: &str) {
+fn scoped_editor(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    param: &Param,
+    label: &str,
+    available: bool,
+) {
     let source = (app.selected_scope()).map_or(Source::Default, |s| app.source_of(s, param.key));
     ui.horizontal(|ui| {
-        if let Some(rect) = editor(app, ui, &Dest::Root, param, label) {
+        let inherited = app.inherited_in_scope(param);
+        let rect = editor(app, ui, &Dest::Root, param, label, &inherited, available);
+        if let Some(rect) = rect {
             app.input_rects.push((label.to_owned(), rect));
         }
         let (text, hint) = match source {
@@ -519,15 +490,19 @@ fn scoped_editor(app: &mut PlexureApp, ui: &mut Ui, param: &Param, label: &str) 
     });
 }
 
-/// The field of a parameter, as its type and limits have it, which writes to
-/// `dest`. `name` is what its widgets are called by. Returns where it is,
-/// unless the type is not supported.
+/// The control of a parameter, as its type and limits have it, which writes to
+/// `dest` and says of the parameter whether that sets it, see [`Inherited`].
+/// `name` is what its widgets are called by. Without `available` there is nothing
+/// to set, but what is set can be undone. Returns where it is, unless the type is
+/// not supported.
 pub(crate) fn editor(
     app: &mut PlexureApp,
     ui: &mut Ui,
     dest: &Dest,
     param: &Param,
     name: &str,
+    inherited: &Inherited,
+    available: bool,
 ) -> Option<Rect> {
     let key = param.key;
     let limits = param.limits.clone().unwrap_or_default();
@@ -547,14 +522,33 @@ pub(crate) fn editor(
         }
         Some(Supported::Choices(choices)) => {
             let rect = ui.horizontal(|ui| {
-                let search = limits.enable_search;
-                let rect = choice_input(app, ui, dest, key, name, &choices, state, search);
+                let list = List {
+                    dest,
+                    key,
+                    name,
+                    choices: &choices,
+                    search: limits.enable_search,
+                };
+                let rect = choice_input(app, ui, &list, state, inherited, available);
                 invalid(ui, state);
                 rect
             });
             Some(rect.inner)
         }
-        Some(Supported::Value(ValueType::Bool)) => Some(bool_input(app, ui, dest, key, state)),
+        Some(Supported::Value(ValueType::Bool)) => {
+            let choices = Choices {
+                options: vec!["true".into(), "false".into()],
+                multiple: false,
+            };
+            let list = List {
+                dest,
+                key,
+                name,
+                choices: &choices,
+                search: false,
+            };
+            Some(choice_input(app, ui, &list, state, inherited, available))
+        }
         Some(Supported::Value(ty)) => {
             let field = Field {
                 dest,
@@ -562,7 +556,20 @@ pub(crate) fn editor(
                 name,
                 ty,
             };
-            Some(text_input(app, ui, &field, state, &limits, &param.recent))
+            let writable = inherited.set && available;
+            let mut rect = Rect::ZERO;
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(writable, |ui| {
+                    rect = text_input(app, ui, &field, state, &limits, &param.recent);
+                });
+                let button = state_button(app, ui, dest, param, name, inherited, available);
+                // For browser tests, which set the parameter before they type.
+                if matches!(dest, Dest::Root) && !inherited.set {
+                    app.input_rects.push((format!("set {name}"), button.rect));
+                }
+                invalid(ui, state);
+            });
+            Some(rect)
         }
     }
 }
@@ -599,19 +606,34 @@ impl From<Kind<'_>> for Supported {
     }
 }
 
-/// A dropdown to choose from, or for flags to tick any number of; with `search`,
-/// one which can be searched. Returns where it is.
-#[allow(clippy::too_many_arguments)]
+/// A list to choose from: where it writes, which parameter, how its widgets are
+/// called, what there is and whether it can be searched.
+struct List<'a> {
+    dest: &'a Dest,
+    key: ParamKey,
+    name: &'a str,
+    choices: &'a Choices,
+    search: bool,
+}
+
+/// A dropdown to choose from, or for flags to tick any number of, which begins
+/// with "Unset" and taking the value from above. Returns where it is.
 fn choice_input(
     app: &mut PlexureApp,
     ui: &mut Ui,
-    dest: &Dest,
-    key: ParamKey,
-    label: &str,
-    choices: &Choices,
+    list: &List<'_>,
     state: &ParamState,
-    search: bool,
+    inherited: &Inherited,
+    available: bool,
 ) -> Rect {
+    let &List {
+        dest,
+        key,
+        name: label,
+        choices,
+        search,
+    } = list;
+    let set = inherited.set;
     let selected = match state.text.as_deref() {
         None => "unset".to_owned(),
         Some("") if choices.multiple => "none".to_owned(),
@@ -620,6 +642,7 @@ fn choice_input(
     };
     // What the user picked; the outer `None` for nothing.
     let mut picked: Option<Option<String>> = None;
+    let mut inherit = false;
     // A click into the search field must not close it.
     let close = if choices.multiple || search {
         PopupCloseBehavior::CloseOnClickOutside
@@ -637,7 +660,9 @@ fn choice_input(
     if search {
         combo = combo.height(320.0);
     }
-    let combo = combo.show_ui(ui, |ui| {
+    // What is set can be undone, also where there is nothing to choose.
+    let enabled = (set || available) && ui.is_enabled();
+    let combo = ui.add_enabled_ui(enabled, |ui| combo.show_ui(ui, |ui| {
         let named = |ui: &mut Ui, response: &Response, name: &str, on: bool| {
             let name = format!("{label}: {name}");
             response.widget_info(|| {
@@ -669,27 +694,40 @@ fn choice_input(
         let matches = pick_list::matching(&filter, &choices.options);
         let mut list = |ui: &mut Ui| {
             if filter.trim().is_empty() {
-                let unset = ui.selectable_label(state.text.is_none(), "unset");
-                named(ui, &unset, "unset", state.text.is_none());
+                let none = set && state.text.is_none();
+                let button = egui::Button::selectable(none, "Unset");
+                let unset = ui.add_enabled(available, button);
+                named(ui, &unset, "unset", none);
                 entries.push(("unset".to_owned(), unset.rect));
                 if unset.clicked() {
                     picked = Some(None);
                 }
+                let from = ui.selectable_label(!set, inherited.entry());
+                named(ui, &from, &inherited.name(), !set);
+                entries.push((inherited.name(), from.rect));
+                inherit = from.clicked();
+                ui.separator();
             } else if matches.is_empty() {
                 ui.weak("nothing matches");
+            }
+            if !available {
+                ui.disable();
             }
             for (at, matched) in &matches {
                 let option = &choices.options[*at];
                 let Ok(i) = u32::try_from(*at) else { continue };
                 let on = current.as_ref().is_some_and(|c| c.contains(&i));
+                // What is inherited is not chosen here; flags show what they
+                // start from.
+                let marked = on && (set || choices.multiple);
                 let text = pick_list::marked(ui, option, matched);
                 let response = if choices.multiple {
                     let mut ticked = on;
                     ui.checkbox(&mut ticked, text)
                 } else {
-                    ui.selectable_label(on, text)
+                    ui.selectable_label(marked, text)
                 };
-                named(ui, &response, option, on);
+                named(ui, &response, option, marked);
                 entries.push((option.clone(), response.rect));
                 if response.clicked() {
                     picked = Some(Some(with(i, on)));
@@ -715,11 +753,12 @@ fn choice_input(
         if search && !choices.multiple && picked.is_some() {
             ui.close();
         }
-    });
+    }))
+    .inner;
     app.list_search = searching;
     combo.response.widget_info(|| {
-        let mut info =
-            egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("value of {label}"));
+        let what = format!("value of {label}");
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, what);
         info.current_text_value = Some(selected.clone());
         info
     });
@@ -728,40 +767,15 @@ fn choice_input(
             .into_iter()
             .map(|(name, rect)| (format!("{label}: {name}"), rect)),
     );
+    // Choosing what is inherited sets it here.
     if let Some(value) = picked
-        && value != state.text
+        && (value != state.text || !set)
     {
         app.enter(ui.ctx(), dest, key, value);
+    } else if inherit && set {
+        app.inherit(ui.ctx(), dest, key);
     }
     combo.response.rect
-}
-
-/// Three choices; returns where "true" is.
-fn bool_input(
-    app: &mut PlexureApp,
-    ui: &mut Ui,
-    dest: &Dest,
-    key: ParamKey,
-    state: &ParamState,
-) -> Rect {
-    let current = state.text.as_deref();
-    let mut rect = Rect::ZERO;
-    ui.horizontal(|ui| {
-        for (value, text) in [
-            (None, "unset"),
-            (Some("true"), "true"),
-            (Some("false"), "false"),
-        ] {
-            let response = ui.selectable_label(current == value, text);
-            if value == Some("true") {
-                rect = response.rect;
-            }
-            if response.clicked() && current != value {
-                app.enter(ui.ctx(), dest, key, value.map(str::to_owned));
-            }
-        }
-    });
-    rect
 }
 
 /// A pair of small arrows, as of a spinner; which one was clicked (up is `true`).
@@ -801,7 +815,7 @@ fn arrows(ui: &mut Ui, label: &str) -> Option<bool> {
     clicked
 }
 
-/// A text field, committed on Enter or when it loses focus, and a button to unset.
+/// A text field, committed on Enter or when it loses focus.
 /// With a step, also arrows, as buttons and as keys while the field has focus. A
 /// path has a button to pick it, and with `keep_recent` there is one for what
 /// was used before.
@@ -833,7 +847,7 @@ fn text_input(
             Some(_) => "empty string",
         };
         let error_color = ui.visuals().error_fg_color;
-        let id = Id::unique(("parameter-input", key, dest));
+        let id = field_id(dest, key);
         let stepping = limits.step.is_some();
         // Taken before the field, which would move the cursor.
         let mut step = None;
@@ -933,16 +947,6 @@ fn text_input(
                 ui.ctx().request_repaint();
             }
         }
-
-        let unset = ui.add_enabled(state.text.is_some(), egui::Button::new("×").small());
-        unset.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("unset {label}"))
-        });
-        if unset.on_hover_text("No value").clicked() {
-            app.drafts.remove(&draft_key);
-            app.enter(ui.ctx(), dest, key, None);
-        }
-        invalid(ui, state);
     });
     rect
 }

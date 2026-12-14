@@ -90,6 +90,12 @@ pub struct Param {
     pub recent: Vec<String>,
 }
 
+/// What a parameter is, as text, where nothing sets it: its default, else that
+/// of the inputs it feeds. `limits` are those it has now.
+pub fn default_text(graph: &Graph, key: ParamKey, limits: Option<&Limits>) -> Option<String> {
+    params::prefill(graph, key, limits).text
+}
+
 /// Where the computation of a node stands.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]

@@ -24,6 +24,7 @@ mod icons;
 mod image_view;
 pub mod layout;
 mod live_view;
+mod parameter_state;
 mod log_view;
 mod export_dialog;
 mod export_fields;
@@ -259,6 +260,8 @@ pub struct PlexureApp {
     pinned_edge: Option<(u64, plexure_core::Edge)>,
     /// What is being typed into the fields of parameters, by where it goes.
     drafts: HashMap<(tab_values::Dest, ParamKey), live_view::Draft>,
+    /// The values parameters had before the user took them away again.
+    remembered: HashMap<parameter_state::Remembered, String>,
     /// Whether the output table leaves out the nodes defining parameters.
     hide_parameter_nodes: bool,
     /// Which sections of the Control tab are open.
@@ -396,6 +399,7 @@ impl Default for PlexureApp {
             hide_pixel_tooltip: false,
             hide_column_types: false,
             drafts: HashMap::new(),
+            remembered: HashMap::new(),
             selection: GraphSelection::default(),
             graph_locked: false,
             banding: None,
@@ -595,6 +599,7 @@ impl PlexureApp {
             self.confirm_clear = None;
             self.database.graph_changed();
             self.drafts.clear();
+            self.remembered.clear();
             self.selection.clear();
             self.highlighted = None;
             if new_file {

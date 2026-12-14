@@ -1,6 +1,6 @@
 # 0044 A box before each parameter says whether the scope sets it
 
-- Status: accepted
+- Status: replaced by 0047
 - Date: 2026-12-11
 - Commit: feat: a box before every parameter says whether the scope sets it
 - Replaces: 0031, on the "↺" button of a parameter

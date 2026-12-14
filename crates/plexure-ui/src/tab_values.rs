@@ -17,6 +17,7 @@
 //! Resume, selecting a row (which fixes what it sets), editing metadata.
 //! Debug display is of the main scope only.
 
+use crate::parameter_state::Inherited;
 use crate::dock::Tab;
 use crate::live_view::warning_symbol;
 use crate::persist::pairs;
@@ -521,7 +522,7 @@ impl PlexureApp {
     }
 
     /// Fixes a value in a tab, or with `None` no longer.
-    fn fix(&mut self, tab: &Tab, identity: Identity, text: Option<Option<String>>) {
+    pub(crate) fn fix(&mut self, tab: &Tab, identity: Identity, text: Option<Option<String>>) {
         // So that the tab shows its context from now on.
         let new = self.fixed(tab).is_some_and(|f| f.id.is_none());
         let id = new.then(|| self.contexts.allocate());
@@ -997,8 +998,8 @@ fn actions(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, context: ContextId, na
     }
 }
 
-/// A row per parameter the tab can fix: whether it does, and the value, to be
-/// changed where it does.
+/// A row per parameter the tab can fix, with the value it takes and whether it
+/// has it from its scope.
 fn editors(
     app: &mut PlexureApp,
     ui: &mut Ui,
@@ -1011,11 +1012,11 @@ fn editors(
         return;
     };
     let context = fixed.context();
+    let scope = fixed.scope;
     let values = fixed.values.clone();
     let here: Vec<Param> = app.params_in(context).to_vec();
     let root: Vec<Param> = app.snapshot.params.clone();
     let dest = Dest::Tab(tab.clone());
-    let mut changes = Vec::new();
     egui::Grid::new(("tab values", name, id.0))
         .num_columns(2)
         .striped(true)
@@ -1028,24 +1029,24 @@ fn editors(
                 let Some(current) = current.cloned() else {
                     continue;
                 };
-                let mut on = fixed.is_some();
-                let checkbox = ui.checkbox(&mut on, &label);
-                checkbox.widget_info(|| {
-                    let what = format!("fix {label} in {name}");
-                    egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, what)
-                });
-                let hint = "Fixed for this tab; else as in the parameters";
-                if checkbox.on_hover_text(hint).changed() {
-                    let text = on.then(|| current.state.text.clone());
-                    changes.push((identity.clone(), text));
-                }
-                match fixed {
+                // What the scope of the tab has, which it takes without one.
+                let above = scope
+                    .and_then(|id| app.scope(id))
+                    .and_then(|s| s.params.iter().find(|p| p.key == key))
+                    .or_else(|| root.iter().find(|p| p.key == key));
+                let inherited = Inherited {
+                    set: fixed.is_some(),
+                    from: "parent",
+                    value: above.and_then(|p| p.state.text.clone()),
+                };
+                ui.label(&label);
+                let param = match fixed {
                     Some(text) => {
                         // Why the context does not take it, once it says.
                         let error = (current.state.text == text)
                             .then(|| current.state.error.clone())
                             .flatten();
-                        let param = Param {
+                        Param {
                             state: ParamState {
                                 text,
                                 error,
@@ -1054,23 +1055,24 @@ fn editors(
                             pending: false,
                             unused: false,
                             ..current
-                        };
-                        let name = format!("{label} in {name}");
-                        ui.add_enabled_ui(!app.offline, |ui| {
-                            live_view::editor(app, ui, &dest, &param, &name);
-                        });
+                        }
                     }
-                    None => {
-                        let text = current.state.text.as_deref().unwrap_or("unset");
-                        ui.weak(text).on_hover_text("As in the parameters");
-                    }
-                }
+                    None => Param {
+                        state: ParamState {
+                            text: inherited.value.clone(),
+                            error: None,
+                            entered: false,
+                        },
+                        ..current
+                    },
+                };
+                let name = format!("{label} in {name}");
+                ui.add_enabled_ui(!app.offline, |ui| {
+                    live_view::editor(app, ui, &dest, &param, &name, &inherited, true);
+                });
                 ui.end_row();
             }
         });
-    for (identity, text) in changes {
-        app.fix(tab, identity, text);
-    }
 }
 
 impl PlexureApp {

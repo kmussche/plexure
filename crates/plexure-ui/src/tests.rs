@@ -263,8 +263,7 @@ fn leaving_a_field_untouched_sets_nothing_but_enter_gives_the_empty_string() {
     steps(&mut harness);
     assert_eq!(mock.calls()[2..], ["set bar.y Some(\"\")"]);
 
-    harness.get_by_label("unset bar.y").click();
-    steps(&mut harness);
+    choose_state(&mut harness, "bar.y", "unset");
     assert_eq!(mock.calls()[3], "set bar.y None");
 }
 
@@ -405,31 +404,52 @@ fn an_input_choosing_its_branch_is_a_parameter_and_what_is_not_in_use_is_known()
     assert!(harness.query_all_by_label("q").count() > 0);
 }
 
-#[test]
-fn ticking_a_parameter_sets_the_value_it_had_and_unticking_takes_it_back() {
-    let (mock, mut harness) = connected(limited());
-    let disabled = |harness: &Harness<'static, PlexureApp>| {
-        let field = harness.get_by_label("value of k");
-        field.accesskit_node().is_disabled()
-    };
-    // The default is shown, and cannot be changed.
-    assert!(disabled(&harness));
-    let field = harness.get_by_label("value of k");
-    assert_eq!(field.accesskit_node().value().as_deref(), Some("3"));
+/// What the control of a parameter says it is: "a value", "unset" or where the
+/// value is taken from.
+fn state_of(harness: &Harness<'static, PlexureApp>, label: &str) -> String {
+    let name = format!("state of {label}");
+    let button = harness.get_by_label(&name);
+    button.accesskit_node().value().unwrap_or_default()
+}
 
-    harness.get_by_label("set k").click();
-    steps(&mut harness);
-    assert!(!disabled(&harness));
-    assert_eq!(mock.calls(), ["set k Some(\"3\")"]);
-
-    harness.get_by_label("set k").click();
-    steps(&mut harness);
-    assert!(disabled(&harness));
-    assert_eq!(mock.calls()[1], "unset k in 0");
+fn field(harness: &Harness<'static, PlexureApp>, label: &str) -> (bool, String) {
+    let name = format!("value of {label}");
+    let node = harness.get_by_label(&name);
+    let node = node.accesskit_node();
+    (!node.is_disabled(), node.value().unwrap_or_default())
 }
 
 #[test]
-fn bool_parameters_have_an_unset_state() {
+fn a_parameter_takes_the_default_has_no_value_or_a_value() {
+    let (mock, mut harness) = connected(limited());
+    // The default is shown, and cannot be changed.
+    assert_eq!(state_of(&harness, "k"), "use default");
+    assert_eq!(field(&harness, "k"), (false, "3".into()));
+
+    choose_state(&mut harness, "k", "set a value");
+    assert_eq!(state_of(&harness, "k"), "a value");
+    assert_eq!(field(&harness, "k"), (true, "3".into()));
+    assert_eq!(mock.calls(), ["set k Some(\"3\")"]);
+
+    // Typed after what is there.
+    type_into(&mut harness, "k", "5");
+    choose_state(&mut harness, "k", "unset");
+    assert_eq!(state_of(&harness, "k"), "unset");
+    assert_eq!(field(&harness, "k"), (true, String::new()));
+    // What was entered is there again.
+    choose_state(&mut harness, "k", "set a value");
+    assert_eq!(field(&harness, "k"), (true, "35".into()));
+
+    choose_state(&mut harness, "k", "use default");
+    assert_eq!(state_of(&harness, "k"), "use default");
+    assert_eq!(field(&harness, "k"), (false, "3".into()));
+    assert_eq!(mock.calls().last().unwrap(), "unset k in 0");
+    choose_state(&mut harness, "k", "set a value");
+    assert_eq!(field(&harness, "k"), (true, "35".into()));
+}
+
+#[test]
+fn bool_parameters_are_a_dropdown_with_unset_and_the_default() {
     let mut g = GraphBuilder::new();
     g.add_node(
         "n",
@@ -439,17 +459,18 @@ fn bool_parameters_have_an_unset_state() {
     )
     .unwrap();
     let (mock, mut harness) = connected(g.build().unwrap());
-    tick(&mut harness, "n.flag");
-    harness.get_by_label("true").click();
-    steps(&mut harness);
-    harness.get_by_label("unset").click();
-    steps(&mut harness);
+    for entry in ["true", "unset", "use default"] {
+        harness.get_by_label("value of n.flag").click();
+        steps(&mut harness);
+        harness.get_by_label(&format!("n.flag: {entry}")).click();
+        steps(&mut harness);
+    }
     assert_eq!(
         mock.calls(),
         [
-            "set n.flag None",
             "set n.flag Some(\"true\")",
-            "set n.flag None"
+            "set n.flag None",
+            "unset n.flag in 0"
         ]
     );
 }
@@ -758,8 +779,7 @@ fn replaced_runs_are_listed_as_stale() {
     .unwrap();
     let (_, mut harness) = connected(g.build().unwrap());
     type_into(&mut harness, "slow.x", "1");
-    harness.get_by_label("unset slow.x").click();
-    steps(&mut harness);
+    choose_state(&mut harness, "slow.x", "unset");
     harness.get_by_label("slow: stale");
     assert!(has(&harness, "waiting for input"));
 }
@@ -3506,7 +3526,7 @@ fn choices_are_made_in_a_dropdown() {
     steps(&mut harness);
     harness.get_by_label("n.colour: GREEN").click();
     steps(&mut harness);
-    assert_eq!(mock.calls(), ["set n.colour None", "set n.colour Some(\"GREEN\")"]);
+    assert_eq!(mock.calls(), ["set n.colour Some(\"GREEN\")"]);
     // Choosing closed the dropdown.
     assert!(!has(&harness, "n.colour: RED"));
     assert!(harness.state().choice_rects().is_empty());
@@ -3515,7 +3535,7 @@ fn choices_are_made_in_a_dropdown() {
     steps(&mut harness);
     harness.get_by_label("n.colour: unset").click();
     steps(&mut harness);
-    assert_eq!(mock.calls()[2], "set n.colour None");
+    assert_eq!(mock.calls()[1], "set n.colour None");
 }
 
 #[test]
@@ -3532,7 +3552,6 @@ fn any_number_of_flags_can_be_ticked() {
     assert_eq!(
         mock.calls(),
         [
-            "set n.mode None",
             "set n.mode Some(\"WRITE\")",
             "set n.mode Some(\"READ|WRITE\")",
             "set n.mode Some(\"READ\")",
@@ -3542,7 +3561,7 @@ fn any_number_of_flags_can_be_ticked() {
     );
     harness.get_by_label("n.mode: unset").click();
     steps(&mut harness);
-    assert_eq!(mock.calls()[5], "set n.mode None");
+    assert_eq!(mock.calls()[4], "set n.mode None");
 }
 
 #[test]
@@ -5305,7 +5324,7 @@ fn value_choices_are_made_in_a_dropdown_by_their_labels() {
     steps(&mut harness);
     harness.get_by_label("mode: Exact").click();
     steps(&mut harness);
-    assert_eq!(mock.calls(), ["set mode None", "set mode Some(\"Exact\")"]);
+    assert_eq!(mock.calls(), ["set mode Some(\"Exact\")"]);
 }
 
 #[test]
@@ -5659,26 +5678,6 @@ fn a_call_asked_for_by_an_override_can_be_confirmed() {
 }
 
 #[test]
-fn the_name_of_a_parameter_follows_its_box() {
-    let mut g = GraphBuilder::new();
-    let k = plexure_core::Input {
-        name: "k".into(),
-        ty: "int".into(),
-        binding: Binding::Implicit,
-        default: None,
-        choices: None,
-        transform: None,
-        overrides: Vec::new(),
-    };
-    g.add_node("n", None, vec![k], "int").unwrap();
-    let (_mock, harness) = connected(g.build().unwrap());
-    let ticked = harness.get_by_label("set n.k").rect();
-    let name = harness.get_by_label("n.k").rect();
-    let gap = name.left() - ticked.right();
-    assert!((0.0..=12.0).contains(&gap), "{gap}");
-}
-
-#[test]
 fn the_runs_tab_lists_what_is_still_to_start() {
     let mut g = GraphBuilder::new();
     let up = g.add_node("up", None, vec![], "int").unwrap();
@@ -5783,7 +5782,7 @@ fn what_needs_the_server_is_disabled_while_it_is_offline() {
     steps(&mut harness);
     assert!(!has(&harness, "OFFLINE"));
     tick(&mut harness, "scale");
-    let needing = ["Reload", "value of scale", "set scale"];
+    let needing = ["Reload", "value of scale", "state of scale"];
     for label in needing {
         assert!(!disabled(&harness, label), "{label}");
     }
@@ -7164,7 +7163,7 @@ fn inherited_values_say_where_they_come_from() {
     harness.get_by_label("from Default");
     harness.get_by_label("Values of Default/scope 2");
     type_into(&mut harness, "frequency", "2");
-    harness.get_by_label("set frequency");
+    assert_eq!(state_of(&harness, "frequency"), "a value");
     new_scope(&mut harness);
     harness.get_by_label("from Default/scope 2");
 }
@@ -7248,16 +7247,13 @@ fn finish_table(mock: &Mock, run: u64, rows: u64) {
 /// Fixes `frequency` in the tab called `name`, as it is, then types `more` after it.
 fn fix_frequency(harness: &mut Harness<'static, PlexureApp>, name: &str, more: &str) {
     if harness
-        .query_by_label(&format!("fix frequency in {name}"))
+        .query_by_label(&format!("state of frequency in {name}"))
         .is_none()
     {
         harness.get_by_label(&format!("values of {name}")).click();
         steps(harness);
     }
-    harness
-        .get_by_label(&format!("fix frequency in {name}"))
-        .click();
-    steps(harness);
+    tick(harness, &format!("frequency in {name}"));
     if !more.is_empty() {
         type_into(harness, &format!("frequency in {name}"), more);
     }
@@ -7268,6 +7264,24 @@ fn contexts(harness: &Harness<'static, PlexureApp>) -> Vec<(u32, Vec<Option<Stri
     let each = snapshot.contexts.iter();
     each.map(|c| (c.id, c.values.iter().map(|(_, v)| v.clone()).collect()))
         .collect()
+}
+
+#[test]
+fn a_tab_takes_the_value_of_its_scope_again() {
+    let (_mock, mut harness) = tab_values_graph();
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    fix_frequency(&mut harness, "curves", "2");
+    assert_eq!(state_of(&harness, "frequency in curves"), "a value");
+    assert_eq!(field(&harness, "frequency in curves"), (true, "12".into()));
+
+    choose_state(&mut harness, "frequency in curves", "use parent");
+    assert_eq!(state_of(&harness, "frequency in curves"), "use parent");
+    assert_eq!(field(&harness, "frequency in curves"), (false, "1".into()));
+    assert_eq!(contexts(&harness), [(1, vec![])]);
+    // What it had is there again.
+    tick(&mut harness, "frequency in curves");
+    assert_eq!(field(&harness, "frequency in curves"), (true, "12".into()));
 }
 
 #[test]
@@ -7681,7 +7695,7 @@ fn a_scope_sets_values_of_its_own_and_takes_the_others_from_above() {
     type_into(&mut harness, "frequency", "2");
     assert_eq!(scope_values(&harness, "scope 2"), [(FREQUENCY, Some("12".into()))]);
     assert_eq!(harness.query_all_by_label("from Default").count(), 0);
-    harness.get_by_label("set frequency");
+    assert_eq!(state_of(&harness, "frequency"), "a value");
     // The scope above is as it was.
     assert_eq!(scope_values(&harness, "Default"), [(FREQUENCY, Some("1".into()))]);
     // The outputs are those of the scope: computing, while the one above is done.
@@ -7701,9 +7715,8 @@ fn a_scope_sets_values_of_its_own_and_takes_the_others_from_above() {
     let below = snapshot.scopes.iter().find(|s| s.name == "scope 3").unwrap();
     assert_eq!(below.params[0].state.text.as_deref(), Some("12"));
 
-    // Unticking takes it from above again.
-    harness.get_by_label("set sample a").click();
-    steps(&mut harness);
+    // It can be taken from above again.
+    choose_state(&mut harness, "sample a", "use default");
     assert!(scope_values(&harness, "scope 3").is_empty());
     assert!(calls_starting(&mock, "unset").len() == 1);
 

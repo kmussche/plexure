@@ -47,3 +47,8 @@ one; the remembered value. Playwright helpers which tick the box first are chang
 ## Docs
 
 Spec (parameters, scopes), guide.
+
+## Done
+
+As planned. The record is 0047. The default an entry names is computed by the UI as the
+engine computes it (`plexure_core::default_text`).
