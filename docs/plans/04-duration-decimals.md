@@ -33,3 +33,7 @@ unchanged. `egui_kittest`: choosing decimals changes the cells.
 ## Docs
 
 Spec (formats of temporal columns).
+
+## Done
+
+As planned.

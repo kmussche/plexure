@@ -170,6 +170,38 @@ mod tests {
         assert_eq!(FloatFormat::Fixed(0).apply("2.5"), "2");
     }
 
+    #[test]
+    fn totals_of_durations_have_the_decimals_asked_for() {
+        let of = |duration, decimals, dtype: &str, cell: &str| {
+            let formats = TimeFormats {
+                duration,
+                duration_decimals: decimals,
+                ..TimeFormats::default()
+            };
+            written(dtype, formats, cell)
+        };
+        let s = DurationFormat::TotalSeconds;
+        let ms = "Duration(time_unit='ms')";
+        assert_eq!(of(s, None, ms, "93784500"), "93784.5");
+        assert_eq!(of(s, Some(3), ms, "93784500"), "93784.500");
+        assert_eq!(of(s, Some(0), ms, "1500"), "2");
+        assert_eq!(of(s, Some(2), ms, "1994"), "1.99");
+        assert_eq!(of(s, Some(2), ms, "1995"), "2.00");
+        assert_eq!(of(s, Some(2), ms, "-1995"), "-2.00");
+        assert_eq!(of(s, Some(2), ms, "-4"), "0.00");
+        // Exact, also where a float is not.
+        let ns = "timedelta64[ns]";
+        let big = "9007199254740993";
+        assert_eq!(of(s, Some(9), ns, big), "9007199.254740993");
+        assert_eq!(
+            of(DurationFormat::TotalNanos, Some(2), ns, big),
+            "9007199254740993.00"
+        );
+        // Only the totals.
+        let words = DurationFormat::Words;
+        assert_eq!(of(words, Some(3), ms, "1500"), "1.5s");
+    }
+
     fn written(temporal: &str, formats: TimeFormats, cell: &str) -> String {
         formats
             .apply(&Temporal::parse(temporal).unwrap(), cell)

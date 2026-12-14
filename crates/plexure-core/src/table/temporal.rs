@@ -2,6 +2,7 @@
 //! the data keeps (days, nanoseconds since midnight, or counts of the column's unit),
 //! the dtype says how to read it, and the formats here write it, exactly.
 
+use super::FloatFormat;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, civil};
 use serde::{Deserialize, Serialize};
@@ -274,6 +275,9 @@ pub struct TimeFormats {
     pub date: DateFormat,
     pub time: TimeFormat,
     pub duration: DurationFormat,
+    /// How many decimals the totals of durations have (at most
+    /// [`FloatFormat::MAX_DIGITS`]); `None` as many as they need.
+    pub duration_decimals: Option<u8>,
 }
 
 impl TimeFormats {
@@ -430,12 +434,18 @@ impl TimeFormats {
     }
 
     fn write_duration(&self, nanos: i128) -> Option<String> {
-        match self.duration {
-            DurationFormat::TotalSeconds => return Some(scaled(nanos, NANOS)),
-            DurationFormat::TotalMillis => return Some(scaled(nanos, 1_000_000)),
-            DurationFormat::TotalMicros => return Some(scaled(nanos, 1_000)),
-            DurationFormat::TotalNanos => return Some(nanos.to_string()),
-            _ => {}
+        let per = match self.duration {
+            DurationFormat::TotalSeconds => Some(NANOS),
+            DurationFormat::TotalMillis => Some(1_000_000),
+            DurationFormat::TotalMicros => Some(1_000),
+            DurationFormat::TotalNanos => Some(1),
+            _ => None,
+        };
+        if let Some(per) = per {
+            return Some(match self.duration_decimals {
+                Some(decimals) => rounded(nanos, per, decimals.min(FloatFormat::MAX_DIGITS)),
+                None => scaled(nanos, per),
+            });
         }
         let sign = if nanos < 0 { "-" } else { "" };
         let abs = nanos.abs();
@@ -526,6 +536,29 @@ fn clock(nanos: i128, fractional: bool) -> String {
         nanos / (60 * NANOS) % 60,
         pad(&seconds)
     )
+}
+
+/// `nanos` in units of `per` nanoseconds with `decimals` decimals, halves away
+/// from zero.
+fn rounded(nanos: i128, per: i128, decimals: u8) -> String {
+    let abs = nanos.unsigned_abs();
+    let per = per.unsigned_abs();
+    let scale = 10_u128.pow(decimals.into());
+    let (mut whole, rest) = (abs / per, abs % per);
+    let mut part = (rest * scale * 2 + per) / (per * 2);
+    if part == scale {
+        (whole, part) = (whole + 1, 0);
+    }
+    // What rounds to zero has no sign.
+    let sign = if nanos < 0 && (whole, part) != (0, 0) {
+        "-"
+    } else {
+        ""
+    };
+    match usize::from(decimals) {
+        0 => format!("{sign}{whole}"),
+        width => format!("{sign}{whole}.{part:0width$}"),
+    }
 }
 
 /// `nanos / per` as an exact decimal, the fraction as needed.

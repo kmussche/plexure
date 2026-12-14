@@ -2665,7 +2665,9 @@ menu), which opens (or closes) a tab with the table. Several can be open at once
   (`2024-03-01T12:34:56.123+01:00`), Unix s, ms, µs or ns (exact decimals); dates as
   `2024-03-01`, `Fri 1 Mar 2024` or Unix days; times as `12:34:56.123456`, to seconds or
   since midnight in s, ms, µs or ns; durations as `1d 02:03:04.5`, `1d 2h 3m 4.5s`, ISO
-  8601 `P1DT2H3M4.5S` or the total in s, ms, µs or ns. A datetime with a time zone is
+  8601 `P1DT2H3M4.5S` or the total in s, ms, µs or ns. A total has as many decimals as it
+  needs ("Auto"), or a fixed number (0 to 15, halves away from zero, computed exactly);
+  the float format of the table does not apply to it. A datetime with a time zone is
   shown in its own zone (the time zone database is the system's, and bundled in the web
   UI) or, with "in UTC", in UTC; one without is taken as UTC and shows no zone. A cell
   which is no integer, or out of range (years -9999 to 9999), stays as the worker sent it.

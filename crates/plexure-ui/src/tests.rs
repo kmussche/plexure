@@ -1438,6 +1438,34 @@ fn dates_and_times_are_written_in_the_format_chosen_for_the_tab() {
 }
 
 #[test]
+fn totals_of_durations_have_the_decimals_chosen() {
+    let (_, mut harness) = with_columns_of(
+        false,
+        ["Duration(time_unit='ms')", "Int64"],
+        Some(|c, _| match c {
+            0 => "1500".to_owned(),
+            _ => "7".to_owned(),
+        }),
+    );
+    let first =
+        |harness: &Harness<'static, PlexureApp>| harness.state().shown_tables()[0].rows[0].clone();
+    harness.get_by_label("Times").click();
+    steps(&mut harness);
+    // Only the totals have a number of decimals.
+    assert!(
+        harness
+            .query_by_label("duration decimals fixed")
+            .is_none()
+    );
+    harness.get_by_label("Duration format Total s").click();
+    steps(&mut harness);
+    assert_eq!(first(&harness), ["1.5", "7"]);
+    harness.get_by_label("duration decimals fixed").click();
+    steps(&mut harness);
+    assert_eq!(first(&harness), ["1.500", "7"]);
+}
+
+#[test]
 fn column_types_can_be_hidden_for_every_table_and_stay_so() {
     let long = "Datetime(time_unit='ms', time_zone='UTC')";
     let (_, mut harness) = with_columns_of(false, [long, "Int64"], None);

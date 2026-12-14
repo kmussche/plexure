@@ -784,8 +784,45 @@ fn times_menu(ui: &mut Ui, formats: &mut TimeFormats, columns: &[Column]) {
                     &DurationFormat::ALL,
                     DurationFormat::name,
                 );
+                let totals = matches!(
+                    formats.duration,
+                    DurationFormat::TotalSeconds
+                        | DurationFormat::TotalMillis
+                        | DurationFormat::TotalMicros
+                        | DurationFormat::TotalNanos
+                );
+                if totals {
+                    duration_decimals(ui, &mut formats.duration_decimals);
+                }
             }
         });
+}
+
+/// How many decimals the totals of durations have: as many as needed, or a
+/// number of them.
+fn duration_decimals(ui: &mut Ui, decimals: &mut Option<u8>) {
+    ui.label(egui::RichText::new("Decimals").weak());
+    let named = |response: &egui::Response, name: &str, on: bool| {
+        let name = format!("duration decimals {name}");
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &name)
+        });
+    };
+    ui.horizontal(|ui| {
+        let auto = ui.selectable_label(decimals.is_none(), "Auto");
+        named(&auto, "auto", decimals.is_none());
+        if auto.clicked() {
+            *decimals = None;
+        }
+        let fixed = ui.selectable_label(decimals.is_some(), "Fixed");
+        named(&fixed, "fixed", decimals.is_some());
+        if fixed.clicked() && decimals.is_none() {
+            *decimals = Some(3);
+        }
+        if let Some(n) = decimals {
+            ui.add(egui::DragValue::new(n).range(0..=FloatFormat::MAX_DIGITS));
+        }
+    });
 }
 
 /// A menu to hide and unhide columns, to fit them and to hide the row numbers.
