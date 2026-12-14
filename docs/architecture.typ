@@ -157,7 +157,7 @@ Four parties make contexts, and the engine treats them alike: frontends (the tab
 
 The same pattern recurs where state is subtle: `Follower` (`browser.rs`) for browser nodes, `Connection` for what a web page knows of its server (snapshots arrive out of order), `interact.rs` for merging events of interactive plots, `annotations.rs` for records and drafts, and `command.rs` for the command line. Each is tested by feeding inputs and asserting on outputs, with no processes involved.
 
-*Snapshots.* `Snapshot` (`state.rs`) is everything a UI shows of a session at one moment: graph, parameters, node states, runs underway, selections, warnings, and a `revision` that increases on every change. It is `Serialize`, cheap enough to send whole, and the only state a UI receives; large values are fetched separately by queries (§4).
+*Snapshots.* `Snapshot` (`state.rs`) is everything a UI shows of a session at one moment: graph, parameters, node states, runs underway, selections, warnings, and a `revision` that increases on every change. It also lists the calls waiting to be confirmed, of hidden contexts too, and what is still to start; times in it and in the logs are instants, written by whoever shows them. It is `Serialize`, cheap enough to send whole, and the only state a UI receives; large values are fetched separately by queries (§4).
 
 = The worker protocol
 

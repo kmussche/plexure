@@ -25,19 +25,11 @@ documentation follows. It is not a substitute for reading the code it names. Sec
 
 ## The set
 
-While a set is underway, this file has its table (between sets, one example row). This
-set is built on `feat/plans-usage`, in pull request 18.
+While a set is underway, this file has its table (here its one example row):
 
 | # | Plan | Size | Needs | Status |
 |---|------|------|-------|--------|
-| 01 | [Confirm upstream of an override](01-confirm-upstream-of-an-override.md) | M | – | done |
-| 02 | [Parameter row spacing](02-parameter-row-spacing.md) | S | – | done |
-| 03 | [Dataclass values](03-dataclass-values.md) | S | – | done |
-| 04 | [Decimals of durations](04-duration-decimals.md) | S | – | done |
-| 05 | [Time zones](05-time-zones.md) | M | – | done |
-| 06 | [Float format in arrays](06-float-format-in-arrays.md) | S | – | done |
-| 07 | [Runs still to start](07-waiting-runs.md) | M | – | done |
-| 08 | [Parameter controls](08-parameter-controls.md) | L | 02 | done |
+| 01 | [Title](01-short-name.md) | S, M or L | – | ready |
 
 Status is one of `ready`, `done`, `hold` (do not start). The set is built on one branch,
 `feat/plans-NAME`, with one pull request; its number goes here when it is opened. The

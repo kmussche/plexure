@@ -87,3 +87,8 @@ with what changed while building them, are recorded here.
 | [0044](0044-a-box-before-each-parameter-says-whether-the-scope-sets-it.md) | A box before each parameter says whether the scope sets it |
 | [0045](0045-gstreamer-enum-choices-from-the-class-of-the-values-or-the-struct.md) | Enumeration choices come from the class of the values, else the struct |
 | [0046](0046-a-node-may-name-a-worker-process-of-its-own.md) | A node may name a worker process of its own |
+| [0048](0048-every-call-waiting-to-be-confirmed-has-a-button.md) | Every call waiting to be confirmed is offered, those of overrides too |
+| [0049](0049-dataclasses-are-shown-but-not-stored.md) | Dataclasses are shown as structured values, but not stored |
+| [0050](0050-durations-have-decimals-of-their-own-and-float-formats-reach-into-arrays.md) | Totals of durations have decimals of their own; the float format reaches into arrays |
+| [0051](0051-instants-are-written-where-they-are-shown.md) | Times travel as instants and are written where they are shown |
+| [0052](0052-the-runs-tab-lists-what-is-still-to-start.md) | The Runs tab lists what is still to start |
