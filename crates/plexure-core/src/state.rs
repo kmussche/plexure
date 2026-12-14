@@ -53,9 +53,10 @@ pub struct Run {
     /// Those upstream of the node, as they were when it started.
     #[serde(default)]
     pub params: Vec<RunParam>,
-    /// The time of day it started; empty if not known.
+    /// When it started, in milliseconds since the Unix epoch; `0` if not
+    /// known.
     #[serde(default)]
-    pub started: String,
+    pub started_ms: i64,
     /// The job and combination it is of, as `job: label=value, …`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<String>,
@@ -400,7 +401,7 @@ mod tests {
                 cancelling: false,
                 progress: None,
                 params: Vec::new(),
-                started: String::new(),
+                started_ms: 0,
                 job: None,
                 context: RunContext::Root,
                 hidden: false,

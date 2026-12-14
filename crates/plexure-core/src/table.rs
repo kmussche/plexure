@@ -15,6 +15,7 @@ use std::sync::Arc;
 mod temporal;
 pub use temporal::{
     DateFormat, DatetimeFormat, DurationFormat, Temporal, TimeFormat, TimeFormats, TimeUnit,
+    ZoneChoice,
 };
 
 /// How a return annotation of a Polars data frame appears in the graph.
@@ -155,6 +156,7 @@ pub struct Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::TimeZone;
 
     #[test]
     fn floats_are_written_in_the_chosen_format() {
@@ -204,7 +206,7 @@ mod tests {
 
     fn written(temporal: &str, formats: TimeFormats, cell: &str) -> String {
         formats
-            .apply(&Temporal::parse(temporal).unwrap(), cell)
+            .apply(&Temporal::parse(temporal).unwrap(), cell, &TimeZone::UTC)
             .into_owned()
     }
 
@@ -249,7 +251,7 @@ mod tests {
         );
         // In UTC, by the toggle and by the zone.
         let utc = TimeFormats {
-            utc: true,
+            zone: ZoneChoice::Utc,
             ..TimeFormats::default()
         };
         assert_eq!(written(ns, utc, value), "2024-03-01 12:34:56.123456789 UTC");
@@ -294,6 +296,35 @@ mod tests {
             at(DatetimeFormat::Default, "datetime64[Y]", "54"),
             "2024-01-01 00:00:00"
         );
+    }
+
+    #[test]
+    fn datetimes_with_a_zone_are_shown_in_the_one_chosen() {
+        let dtype = Temporal::parse("Datetime(time_unit='ms', time_zone='UTC')").unwrap();
+        let local = TimeZone::get("Europe/Amsterdam").unwrap();
+        let of = |zone, cell: &str| {
+            let formats = TimeFormats {
+                zone,
+                ..TimeFormats::default()
+            };
+            formats.apply(&dtype, cell, &local).into_owned()
+        };
+        // Winter and summer time.
+        let (march, july) = ("1709296496000", "1719837296000");
+        assert_eq!(of(ZoneChoice::Data, march), "2024-03-01 12:34:56 UTC");
+        assert_eq!(of(ZoneChoice::Local, march), "2024-03-01 13:34:56 CET");
+        assert_eq!(of(ZoneChoice::Local, july), "2024-07-01 14:34:56 CEST");
+        let tokyo = ZoneChoice::Named("Asia/Tokyo".into());
+        assert_eq!(of(tokyo, march), "2024-03-01 21:34:56 JST");
+        let nowhere = ZoneChoice::Named("Nowhere/None".into());
+        assert_eq!(of(nowhere, march), march);
+        // A civil time is not converted.
+        let naive = Temporal::parse("datetime64[ms]").unwrap();
+        let formats = TimeFormats {
+            zone: ZoneChoice::Local,
+            ..TimeFormats::default()
+        };
+        assert_eq!(formats.apply(&naive, march, &local), "2024-03-01 12:34:56");
     }
 
     #[test]
@@ -378,7 +409,7 @@ mod tests {
             ("Time", "86400000000000"),
             ("Datetime(time_unit='ns', time_zone='Nowhere/None')", "0"),
         ] {
-            assert_eq!(written(dtype, formats, cell), cell, "{dtype} {cell}");
+            assert_eq!(written(dtype, formats.clone(), cell), cell, "{dtype} {cell}");
         }
     }
 

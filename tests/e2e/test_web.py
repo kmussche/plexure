@@ -1,7 +1,9 @@
 import json
 import re
 import socket
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from conftest import serve
@@ -268,6 +270,29 @@ def test_values_are_computed_live(page: Page, serve_script):
     expect_output(canvas, "slow", "computing…")
     enter(page, canvas, "double.x", "1")
     expect_output(canvas, "label", "got 2.0")
+
+
+def test_runs_start_at_the_time_of_the_browser(browser, serve_script):
+    _, url = serve_script(MATHS)
+    # A zone no machine running this is in by chance: 5:45 ahead of UTC.
+    zone = "Asia/Kathmandu"
+    context = browser.new_context(timezone_id=zone)
+    try:
+        page = context.new_page()
+        canvas = canvas_of(page, url)
+        before = datetime.now(ZoneInfo(zone))
+        enter(page, canvas, "double.x", "21")
+        expect_output(canvas, "double", "42.0")
+        expect(canvas).to_have_attribute("data-runs", re.compile('"double"'))
+        after = datetime.now(ZoneInfo(zone))
+        started = json.loads(canvas.get_attribute("data-runs"))["double"]
+        # Seconds are cut off, and the start is worked out from how long it ran.
+        first = (before - timedelta(seconds=1)).replace(microsecond=0)
+        span = int((after - first).total_seconds()) + 1
+        within = {f"{first + timedelta(seconds=s):%H:%M:%S}" for s in range(span)}
+        assert started in within, (started, before, after)
+    finally:
+        context.close()
 
 
 def test_tabs_share_the_session(page: Page, serve_script):

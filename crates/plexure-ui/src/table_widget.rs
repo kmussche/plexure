@@ -9,9 +9,10 @@
 
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{Align, Color32, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Ui, UiBuilder};
+use plexure_core::TimeZone;
 use plexure_core::table::{
     Column, DateFormat, DatetimeFormat, DurationFormat, FloatFormat, Temporal, TimeFormat,
-    TimeFormats,
+    TimeFormats, ZoneChoice,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -137,8 +138,25 @@ fn column_width(name: &str, dtype: &str) -> f32 {
     (chars as f32 * 8.0).clamp(90.0, 240.0)
 }
 
+const LOCAL_ZONE: &str = "local-zone";
+
+/// Tells the tables the zone of whoever looks.
+pub(crate) fn set_local_zone(ctx: &egui::Context, zone: &TimeZone) {
+    ctx.data_mut(|data| data.insert_temp(Id::unique(LOCAL_ZONE), zone.clone()));
+}
+
+fn local_zone(ui: &Ui) -> TimeZone {
+    let told = ui.data(|data| data.get_temp::<TimeZone>(Id::unique(LOCAL_ZONE)));
+    told.unwrap_or_else(TimeZone::system)
+}
+
 /// The text of a cell, in the formats of `settings`, and whether it is weak.
-fn cell_text(settings: &TableSettings, column: &Column, cell: Cell) -> (String, bool) {
+fn cell_text(
+    settings: &TableSettings,
+    column: &Column,
+    cell: Cell,
+    local: &TimeZone,
+) -> (String, bool) {
     match cell {
         Cell::Value(text) if column.is_float() && settings.float_format != FloatFormat::Auto => {
             (settings.float_format.apply(&text).into_owned(), false)
@@ -147,7 +165,7 @@ fn cell_text(settings: &TableSettings, column: &Column, cell: Cell) -> (String, 
             Some(temporal) => (
                 settings
                     .time_formats
-                    .apply(&temporal, &text)
+                    .apply(&temporal, &text, local)
                     .replace(['\n', '\r'], " "),
                 false,
             ),
@@ -175,6 +193,7 @@ fn fit_width(
             .x
     };
     let info = &rows.columns()[column];
+    let local = local_zone(ui);
     // The name has its button's padding, and room for the sort arrow.
     let mut width = measure(&info.name, egui::TextStyle::Button) * 1.1 + 22.0;
     if dtypes {
@@ -183,7 +202,7 @@ fn fit_width(
     for row in range {
         let cell = rows.cell(row, column);
         if cell != Cell::Missing {
-            let (text, _) = cell_text(settings, info, cell);
+            let (text, _) = cell_text(settings, info, cell, &local);
             width = width.max(measure(&text, egui::TextStyle::Body));
         }
     }
@@ -592,8 +611,10 @@ impl Table<'_> {
                         resized.push((info.name.clone(), wider));
                     }
 
+                    let local = local_zone(ui);
                     for (i, row) in range.clone().enumerate() {
-                        let (text, weak) = cell_text(settings, info, rows.cell(row, column));
+                        let cell_value = rows.cell(row, column);
+                        let (text, weak) = cell_text(settings, info, cell_value, &local);
                         out.rows[i].push(text.clone());
                         let rect = Rect::from_min_size(
                             egui::pos2(left, row_top(i)),
@@ -748,14 +769,7 @@ fn times_menu(ui: &mut Ui, formats: &mut TimeFormats, columns: &[Column]) {
                     DatetimeFormat::name,
                 );
                 if zoned {
-                    ui.checkbox(&mut formats.utc, "in UTC").widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::Role::CheckBox,
-                            true,
-                            formats.utc,
-                            "times in UTC",
-                        )
-                    });
+                    zone_choice(ui, &mut formats.zone);
                 }
             }
             if has(|k| matches!(k, Temporal::Date)) {
@@ -795,6 +809,60 @@ fn times_menu(ui: &mut Ui, formats: &mut TimeFormats, columns: &[Column]) {
                     duration_decimals(ui, &mut formats.duration_decimals);
                 }
             }
+        });
+}
+
+/// The zone datetimes with a zone of their own are shown in.
+fn zone_choice(ui: &mut Ui, zone: &mut ZoneChoice) {
+    ui.label(egui::RichText::new("Time zone").weak());
+    let offered = |ui: &mut Ui, name: &str, on: bool| {
+        let response = ui.selectable_label(on, name);
+        response.widget_info(|| {
+            let name = format!("time zone {name}");
+            egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &name)
+        });
+        response.clicked()
+    };
+    for (name, choice) in [
+        ("As in the data", ZoneChoice::Data),
+        ("Local", ZoneChoice::Local),
+        ("UTC", ZoneChoice::Utc),
+    ] {
+        if offered(ui, name, *zone == choice) {
+            *zone = choice;
+        }
+    }
+    let other = match zone {
+        ZoneChoice::Named(name) => name.clone(),
+        _ => "Other…".to_owned(),
+    };
+    let id = ui.make_persistent_id("zone-search");
+    egui::CollapsingHeader::new(other)
+        .id_salt("other-zone")
+        .show(ui, |ui| {
+            let mut filter: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+            let field = ui.add(egui::TextEdit::singleline(&mut filter).hint_text("search"));
+            field.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::TextInput, true, "search time zones")
+            });
+            ui.data_mut(|d| d.insert_temp(id, filter.clone()));
+            let wanted = filter.to_lowercase();
+            let names: Vec<String> = plexure_core::zone_names()
+                .into_iter()
+                .filter(|name| name.to_lowercase().contains(&wanted))
+                .collect();
+            let height = ui.spacing().interact_size.y;
+            egui::ScrollArea::vertical()
+                .id_salt("zones")
+                .max_height(160.0)
+                .show_rows(ui, height, names.len(), |ui, rows| {
+                    for name in &names[rows] {
+                        let on = matches!(zone, ZoneChoice::Named(n) if n == name);
+                        if offered(ui, name, on) {
+                            *zone = ZoneChoice::Named(name.clone());
+                        }
+                    }
+                });
         });
 }
 

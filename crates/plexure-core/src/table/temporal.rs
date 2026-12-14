@@ -265,13 +265,27 @@ impl DurationFormat {
     }
 }
 
+/// The zone datetimes with a time zone are shown in. Those without one are
+/// civil times, which are never converted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ZoneChoice {
+    /// The zone of the column.
+    #[default]
+    Data,
+    /// That of whoever looks.
+    Local,
+    Utc,
+    /// Another one, by its name in the time zone database.
+    Named(String),
+}
+
 /// The formats of the temporal columns of a table tab, a choice per kind.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TimeFormats {
     pub datetime: DatetimeFormat,
-    /// Datetimes with a time zone are shown in UTC instead of their own zone.
-    pub utc: bool,
+    /// Which zone datetimes with a time zone are shown in.
+    pub zone: ZoneChoice,
     pub date: DateFormat,
     pub time: TimeFormat,
     pub duration: DurationFormat,
@@ -283,11 +297,17 @@ pub struct TimeFormats {
 impl TimeFormats {
     /// `cell`, the integer the worker sent, written in the chosen format. A cell which
     /// is no integer, or a value out of range, stays as it is.
-    pub fn apply<'a>(&self, temporal: &Temporal, cell: &'a str) -> Cow<'a, str> {
+    /// `local` is the zone of whoever looks.
+    pub fn apply<'a>(
+        &self,
+        temporal: &Temporal,
+        cell: &'a str,
+        local: &TimeZone,
+    ) -> Cow<'a, str> {
         let Ok(value) = cell.trim().parse::<i64>() else {
             return Cow::Borrowed(cell);
         };
-        self.write(temporal, value)
+        self.write(temporal, value, local)
             .map_or(Cow::Borrowed(cell), Cow::Owned)
     }
 
@@ -310,7 +330,7 @@ impl TimeFormats {
         }
     }
 
-    fn write(&self, temporal: &Temporal, value: i64) -> Option<String> {
+    fn write(&self, temporal: &Temporal, value: i64, local: &TimeZone) -> Option<String> {
         let value = i128::from(value);
         match temporal {
             Temporal::Date => self.write_date(value),
@@ -339,7 +359,7 @@ impl TimeFormats {
                     }
                     _ => value.checked_mul(unit.nanos()?)?,
                 };
-                self.write_datetime(nanos, zone.as_deref())
+                self.write_datetime(nanos, zone.as_deref(), local)
             }
             Temporal::Duration { unit } => self.write_duration(value.checked_mul(unit.nanos()?)?),
         }
@@ -381,7 +401,12 @@ impl TimeFormats {
         })
     }
 
-    fn write_datetime(&self, nanos: i128, zone: Option<&str>) -> Option<String> {
+    fn write_datetime(
+        &self,
+        nanos: i128,
+        zone: Option<&str>,
+        local: &TimeZone,
+    ) -> Option<String> {
         match self.datetime {
             DatetimeFormat::UnixSeconds => return Some(scaled(nanos, NANOS)),
             DatetimeFormat::UnixMillis => return Some(scaled(nanos, 1_000_000)),
@@ -392,8 +417,15 @@ impl TimeFormats {
         let timestamp = Timestamp::from_nanosecond(nanos).ok()?;
         // The zone it is shown in, and whether the zone is told.
         let (tz, told) = match zone {
-            Some(name) if !self.utc => (TimeZone::get(name).ok()?, true),
-            Some(_) => (TimeZone::UTC, true),
+            Some(name) => {
+                let tz = match &self.zone {
+                    ZoneChoice::Data => TimeZone::get(name).ok()?,
+                    ZoneChoice::Local => local.clone(),
+                    ZoneChoice::Utc => TimeZone::UTC,
+                    ZoneChoice::Named(other) => TimeZone::get(other).ok()?,
+                };
+                (tz, true)
+            }
             None => (TimeZone::UTC, false),
         };
         let info = tz.to_offset_info(timestamp);

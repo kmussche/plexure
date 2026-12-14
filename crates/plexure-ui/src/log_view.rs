@@ -6,6 +6,7 @@ use crate::icons;
 use crate::records::{Records, Update};
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{PopupCloseBehavior, RichText, Ui};
+use plexure_core::{TimeZone, time_of_day_millis};
 use plexure_core::UiAction;
 use plexure_core::{LogRecord, MAX_LOG_ENTRIES, NodeState};
 type RunId = plexure_core::protocol::RunId;
@@ -251,7 +252,7 @@ fn settings_button(app: &mut PlexureApp, ui: &mut Ui) {
 }
 
 /// A line as shown: the first one of a record says when, how bad and from where.
-fn text(record: &LogRecord, line: usize, message: &str) -> String {
+fn text(record: &LogRecord, line: usize, message: &str, zone: &TimeZone) -> String {
     if line > 0 {
         return format!("    {message}");
     }
@@ -261,7 +262,9 @@ fn text(record: &LogRecord, line: usize, message: &str) -> String {
         .map_or_else(String::new, |node| format!(" [{node}]"));
     format!(
         "{} {:<8} {}{node}: {message}",
-        record.time, record.level_name, record.logger
+        time_of_day_millis(record.time_ms, zone),
+        record.level_name,
+        record.logger
     )
 }
 
@@ -284,6 +287,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     });
     ui.separator();
     let narrowed = app.narrowed_log();
+    let zone = app.zone.clone();
     let lines = app.log.lines(narrowed.as_ref());
     if lines.is_empty() {
         let hidden = app.log.records.iter().next().is_some();
@@ -300,7 +304,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         .stick_to_bottom(true)
         .show_rows(ui, height, lines.len(), |ui, rows| {
             for &(record, line, message) in &lines[rows] {
-                let mut text = RichText::new(text(record, line, message)).monospace();
+                let mut text = RichText::new(text(record, line, message, &zone)).monospace();
                 let visuals = ui.visuals();
                 text = match Level::of(record.level) {
                     Level::Debug => text.weak(),

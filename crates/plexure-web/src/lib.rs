@@ -89,12 +89,9 @@ mod web {
         js_sys::Date::now() / 1000.0
     }
 
-    /// The time of day it was `ago` seconds, e.g. `13:05:09`.
-    fn time_of_day(ago: f64) -> String {
-        let then = js_sys::Date::now() - ago * 1000.0;
-        let date = js_sys::Date::new(&JsValue::from_f64(then));
-        let (h, m, s) = (date.get_hours(), date.get_minutes(), date.get_seconds());
-        format!("{h:02}:{m:02}:{s:02}")
+    /// The instant `ago` seconds ago, in milliseconds since the Unix epoch.
+    fn instant(ago: f64) -> i64 {
+        (js_sys::Date::now() - ago * 1000.0) as i64
     }
 
     /// Session storage key of the server commit the page was last reloaded for.
@@ -1180,7 +1177,7 @@ mod web {
             let mut updates: Vec<_> = batches.into_iter().map(RunUpdate::Server).collect();
             if let Some((replaces, mut records)) = self.browser.follower.take_runs() {
                 for record in &mut records {
-                    record.started = time_of_day(record.duration_secs);
+                    record.started_ms = instant(record.duration_secs);
                 }
                 updates.push(RunUpdate::Browser { records, replaces });
             }
@@ -1210,8 +1207,8 @@ mod web {
             follower.take_changed().then(|| {
                 let mut snapshot = follower.snapshot(now);
                 // Those of the browser.
-                for run in snapshot.running.iter_mut().filter(|r| r.started.is_empty()) {
-                    run.started = time_of_day(run.elapsed_secs);
+                for run in snapshot.running.iter_mut().filter(|r| r.started_ms == 0) {
+                    run.started_ms = instant(run.elapsed_secs);
                 }
                 snapshot
             })
@@ -1225,7 +1222,8 @@ mod web {
     /// `data-dark`, the "Dark mode" button as `data-dark-pos`, the lines of the
     /// memory tooltip as `data-memory`,
     /// `data-reload-enabled`, `data-reload-highlighted`, the output
-    /// table as `data-outputs` (JSON, node name to text), and the center of widgets
+    /// table as `data-outputs` (JSON, node name to text), when the latest run of each
+    /// node started as `data-runs` (JSON, node name to the time of day), and the center of widgets
     /// (CSS pixels): the toolbar's as `data-reload-pos` / `data-settings-pos` (and,
     /// while the session settings are open, `data-change-ignore-pos`, `-highlight-pos`
     /// and `-reload-pos`, and `data-pyodide-off-pos`, `-one-pos` and `-two-pos`) /
@@ -1392,6 +1390,8 @@ mod web {
             set("data-dark", app.dark().map(|d| d.to_string()));
             set("data-dark-pos", Some(pos(bar.dark)));
             set("data-outputs", serde_json::to_string(&outputs).ok());
+            let runs: BTreeMap<_, _> = app.run_times().into_iter().collect();
+            set("data-runs", serde_json::to_string(&runs).ok());
             set("data-inputs", serde_json::to_string(&inputs).ok());
             set("data-reload-pos", Some(pos(bar.reload)));
             let shown = |r: eframe::egui::Rect| (r != eframe::egui::Rect::ZERO).then(|| pos(r));

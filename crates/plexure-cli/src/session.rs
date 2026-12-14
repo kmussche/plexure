@@ -302,7 +302,7 @@ impl Computed {
             self.driver
                 .ended_marked(now, |context| jobs.label(context).map(str::to_owned), place);
         for run in &mut ended {
-            run.started = time_of_day(run.duration_secs);
+            run.started_ms = instant(run.duration_secs);
         }
         ended
     }
@@ -401,13 +401,10 @@ fn apply_scopes(scopes: &mut ScopeTree, contexts: &mut ClientContexts, engine: &
     contexts.set_scope_contexts(scopes.scopes().iter().map(|s| ScopeTree::context(s.id)));
 }
 
-/// The time of day it was `ago` seconds, e.g. `13:05:09`.
-fn time_of_day(ago: f64) -> String {
-    let now = jiff::ZonedDateTime::now();
-    let then = now
-        .checked_sub(jiff::SignedDuration::from_secs_f64(ago.max(0.0)))
-        .unwrap_or(now);
-    then.strftime("%H:%M:%S").to_string()
+/// The instant `ago` seconds ago, in milliseconds since the Unix epoch.
+fn instant(ago: f64) -> i64 {
+    let now = jiff::Timestamp::now().as_millisecond();
+    now - (ago.max(0.0) * 1000.0) as i64
 }
 
 /// A file kept while another one is shown.
@@ -2962,7 +2959,7 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
             )
             .into_iter()
             .map(|mut run| {
-                run.started = time_of_day(run.elapsed_secs);
+                run.started_ms = instant(run.elapsed_secs);
                 run
             })
             .collect(),
@@ -3609,7 +3606,7 @@ impl Inner {
 /// A record of the session itself, as the worker's logging has them.
 fn session_record(level: u32, level_name: &str, message: &str, node: Option<String>) -> LogRecord {
     LogRecord {
-        time: time_of_day(0.0),
+        time_ms: instant(0.0),
         level,
         level_name: level_name.into(),
         logger: "plexure".into(),

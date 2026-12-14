@@ -1891,10 +1891,12 @@ dependencies = [
  "jiff-static",
  "jiff-tzdb",
  "jiff-tzdb-platform",
+ "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "wasm-bindgen",
  "windows-link",
 ]
 
@@ -2921,6 +2923,7 @@ dependencies = [
  "egui_commonmark",
  "egui_dock",
  "egui_kittest",
+ "jiff",
  "plexure-core",
  "resvg",
  "serde",

@@ -238,6 +238,9 @@ pub struct PlexureApp {
     snapshot: Snapshot,
     /// Egui time at which the snapshot arrived.
     received: f64,
+    /// The zone times of day are written in: that of the system, or of the
+    /// browser.
+    zone: plexure_core::TimeZone,
     /// What [`Backend::demand`] was last told.
     demanded: Option<Demanded>,
     layout: Layout,
@@ -379,6 +382,7 @@ impl Default for PlexureApp {
         Self {
             snapshot: Snapshot::default(),
             received: 0.0,
+            zone: plexure_core::TimeZone::system(),
             demanded: None,
             layout: Layout::default(),
             placed: HashMap::new(),
@@ -974,6 +978,15 @@ impl PlexureApp {
         self.files.rows()
     }
 
+    /// When the runs which ended started, as the Runs tab writes it, by node.
+    pub fn run_times(&self) -> Vec<(String, String)> {
+        let time = |record: &plexure_core::RunRecord| {
+            let started = plexure_core::time_of_day(record.started_ms, &self.zone);
+            (record.node.clone(), started)
+        };
+        self.runs.iter().map(time).collect()
+    }
+
     /// What the output table says, by node name.
     pub fn output_texts(&self) -> Vec<(String, String)> {
         self.snapshot
@@ -1218,6 +1231,7 @@ impl PlexureApp {
 
     /// Draws the whole UI into `ui`.
     pub fn show(&mut self, ui: &mut Ui) {
+        table_widget::set_local_zone(ui.ctx(), &self.zone);
         self.apply_theme(ui);
         let new_snapshot = self.drive_backend(&ui.ctx().clone());
         let fullscreen = self.docking.fullscreen.is_some();

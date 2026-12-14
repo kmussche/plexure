@@ -45,3 +45,8 @@ machine's). Playwright: the browser with a `timezoneId` shows "Started" in it.
 ## Docs
 
 Spec (Runs, Logging, temporal columns), guide where it names "in UTC".
+
+## Done
+
+As planned, with the fields named `started_ms` and `time_ms`. The browser is asked for its
+zone by `jiff`'s `js` feature, which the Playwright test checks with a `timezoneId`.

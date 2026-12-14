@@ -301,7 +301,7 @@ impl Mock {
                     cancelling: a.cancelling,
                     progress: a.progress.map(|p| p.progress(2.0)),
                     params: a.params.clone(),
-                    started: "13:05:09".into(),
+                    started_ms: 1_709_298_309_000,
                     job: None,
                     context: match state.contexts.client_id(0, a.context) {
                         Some(0) => plexure_core::RunContext::Root,
@@ -342,7 +342,7 @@ impl Mock {
             .map(|ended| RunRecord {
                 node: ended.node,
                 params: ended.params,
-                started: "14:00:00".into(),
+                started_ms: 1_709_301_600_000,
                 duration_secs: 1.5,
                 outcome: ended.outcome,
                 job: None,
@@ -1074,7 +1074,9 @@ impl Backend for Mock {
     }
 }
 
-pub fn harness(app: PlexureApp) -> Harness<'static, PlexureApp> {
+pub fn harness(mut app: PlexureApp) -> Harness<'static, PlexureApp> {
+    // Not of the machine the tests run on.
+    app.zone = plexure_core::TimeZone::UTC;
     Harness::builder()
         .with_size(egui::vec2(1200.0, 700.0))
         // The splitters of `egui_dock` have no accessible names.

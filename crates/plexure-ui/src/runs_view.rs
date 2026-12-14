@@ -7,7 +7,7 @@ use crate::spinner::spinner;
 use crate::{PlexureApp, icons};
 use egui::{Align, Layout, RichText, Ui};
 use plexure_core::{Confirmation, NodeId, NodeState, Outcome, Run, RunContext, RunParam, RunRecord};
-use plexure_core::{ROOT_CONTEXT, UiAction};
+use plexure_core::{ROOT_CONTEXT, UiAction, time_of_day};
 
 pub type RunUpdate = Update<RunRecord>;
 
@@ -200,7 +200,7 @@ fn running_row(app: &PlexureApp, ui: &mut Ui, run: &Run) -> bool {
             cancel = button.on_hover_text("Ask the node to stop").clicked();
         }
     });
-    ui.label(&run.started);
+    ui.label(time_of_day(run.started_ms, &app.zone));
     duration(ui, run.elapsed_secs + since);
     parameters(ui, &run.params, run.job.as_deref());
     ui.end_row();
@@ -249,7 +249,7 @@ fn ended_row(app: &PlexureApp, ui: &mut Ui, record: &RunRecord) {
     if let Some(hint) = hint {
         response.on_hover_text(hint);
     }
-    ui.label(&record.started);
+    ui.label(time_of_day(record.started_ms, &app.zone));
     duration(ui, record.duration_secs);
     parameters(ui, &record.params, record.job.as_deref());
     ui.end_row();

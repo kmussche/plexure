@@ -551,13 +551,13 @@ fn grid(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plexure_core::table::{DatetimeFormat, TimeFormats};
+    use plexure_core::table::{DatetimeFormat, TimeFormats, ZoneChoice};
 
     #[test]
     fn time_formats_are_saved() {
         let mut view = TableView::default();
         view.settings.time_formats.datetime = DatetimeFormat::UnixMillis;
-        view.settings.time_formats.utc = true;
+        view.settings.time_formats.zone = ZoneChoice::Utc;
         let json = serde_json::to_string(&view).unwrap();
         let back: TableView = serde_json::from_str(&json).unwrap();
         assert_eq!(back.settings.time_formats, view.settings.time_formats);

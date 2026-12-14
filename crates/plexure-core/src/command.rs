@@ -10,6 +10,7 @@ use crate::annotations;
 use crate::database::{self, Inventory, TableKind};
 use crate::engine::{NodeState, Origin};
 use crate::graph::{Binding, Direction, EdgeKind, Graph, NodeId, ParamKey, Query, Vertex};
+use crate::clock::{TimeZone, time_of_day, time_of_day_millis};
 use crate::history::{Outcome, RunRecord};
 use crate::image::{ImageContent, ImageInfo};
 use crate::logs::LogRecord;
@@ -1452,7 +1453,11 @@ pub fn whereabouts(run: &Run) -> String {
 }
 
 /// The runs, those underway last.
-pub fn render_runs(running: &[RunningReport], ended: &[RunRecord]) -> String {
+pub fn render_runs(
+    running: &[RunningReport],
+    ended: &[RunRecord],
+    zone: &TimeZone,
+) -> String {
     let mut text = String::new();
     for run in ended {
         let outcome = match &run.outcome {
@@ -1470,7 +1475,7 @@ pub fn render_runs(running: &[RunningReport], ended: &[RunRecord]) -> String {
         let _ = writeln!(
             text,
             "{}  {}({})  {:.2} s  {outcome}{job}",
-            run.started,
+            time_of_day(run.started_ms, zone),
             run.node,
             describe_values(&run.params),
             run.duration_secs
@@ -1500,7 +1505,7 @@ pub fn render_runs(running: &[RunningReport], ended: &[RunRecord]) -> String {
 }
 
 /// A line per record, and those of a traceback below it.
-pub fn render_logs(records: &[LogRecord]) -> String {
+pub fn render_logs(records: &[LogRecord], zone: &TimeZone) -> String {
     let mut text = String::new();
     for record in records {
         let node = record
@@ -1510,7 +1515,10 @@ pub fn render_logs(records: &[LogRecord]) -> String {
         let _ = writeln!(
             text,
             "{} {} {}{node}: {}",
-            record.time, record.level_name, record.logger, record.message
+            time_of_day_millis(record.time_ms, zone),
+            record.level_name,
+            record.logger,
+            record.message
         );
     }
     text

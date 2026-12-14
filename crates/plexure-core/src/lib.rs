@@ -6,6 +6,7 @@ pub mod annotations;
 pub mod browser;
 pub mod cache;
 pub mod command;
+pub mod clock;
 pub mod commit;
 pub mod connection;
 pub mod contexts;
@@ -44,6 +45,7 @@ pub use browser::{
     Action, Bundle, DataReply, ExportQuery, FIRST_BROWSER_RUN, Follower, is_browser_run,
 };
 pub use commit::{COMMIT, COMMIT_EVENT, COMMIT_HEADER, PageAction, page_action};
+pub use clock::{TimeZone, time_of_day, time_of_day_millis, zone_names};
 pub use connection::Connection;
 pub use contexts::{ClientContexts, FIRST_SESSION_CONTEXT};
 pub use database::{Database, Results};

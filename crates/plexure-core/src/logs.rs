@@ -13,8 +13,8 @@ pub const MAX_LOG_ENTRIES: usize = 5000;
 /// One record, as the worker says it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogRecord {
-    /// The time of day, e.g. `13:05:09.250`.
-    pub time: String,
+    /// When it was logged, in milliseconds since the Unix epoch.
+    pub time_ms: i64,
     /// Python's number of the level, such as 30 for warnings.
     pub level: u32,
     pub level_name: String,

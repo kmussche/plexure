@@ -78,8 +78,9 @@ pub struct RunRecord {
     pub node: String,
     /// Those upstream of the node.
     pub params: Vec<RunParam>,
-    /// The time of day it started, e.g. `13:05:09`.
-    pub started: String,
+    /// When it started, in milliseconds since the Unix epoch; `0` if not
+    /// known. It is written in the zone of whoever looks.
+    pub started_ms: i64,
     pub duration_secs: f64,
     #[serde(flatten)]
     pub outcome: Outcome,

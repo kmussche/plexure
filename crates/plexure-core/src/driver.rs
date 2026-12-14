@@ -608,7 +608,7 @@ impl<T> Driver<T> {
                 Some(RunRecord {
                     node: ended.node,
                     params: ended.params,
-                    started: String::new(),
+                    started_ms: 0,
                     duration_secs: (now - started).max(0.0),
                     outcome: ended.outcome,
                     job: job(ended.context),
@@ -649,7 +649,7 @@ impl<T> Driver<T> {
                     cancelling: a.cancelling,
                     progress: a.progress.map(|p| p.progress(elapsed_secs)),
                     params: a.params.clone(),
-                    started: String::new(),
+                    started_ms: 0,
                     job: job(a.context),
                     context: context(a.context),
                     hidden: a.hidden,
@@ -913,7 +913,7 @@ mod tests {
         let shown = driver.running(12.5);
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].elapsed_secs, 2.5);
-        assert!(shown[0].started.is_empty());
+        assert!(shown[0].started_ms == 0);
 
         let done = Event::Done {
             run,

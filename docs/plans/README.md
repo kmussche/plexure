@@ -34,7 +34,7 @@ set is built on `feat/plans-usage`, in pull request 18.
 | 02 | [Parameter row spacing](02-parameter-row-spacing.md) | S | – | done |
 | 03 | [Dataclass values](03-dataclass-values.md) | S | – | done |
 | 04 | [Decimals of durations](04-duration-decimals.md) | S | – | done |
-| 05 | [Time zones](05-time-zones.md) | M | – | ready |
+| 05 | [Time zones](05-time-zones.md) | M | – | done |
 | 06 | [Float format in arrays](06-float-format-in-arrays.md) | S | – | ready |
 | 07 | [Runs still to start](07-waiting-runs.md) | M | – | ready |
 | 08 | [Parameter controls](08-parameter-controls.md) | L | 02 | ready |

@@ -3,6 +3,7 @@
 
 use crate::control::{runtime_dir, socket};
 use crate::{DatabaseCommand, MetadataCommand};
+use plexure_core::TimeZone;
 use plexure_core::COMMIT;
 use plexure_core::command::{
     self, Answer, Assignment, Command, Content, ContentQuery, Envelope, Info, MetadataAction,
@@ -662,7 +663,7 @@ pub fn logs(
 ) -> Result<u8, String> {
     match answer_of(target, Command::Logs { node, level, tail })? {
         Answer::Logs(records) if json => print_json(&records),
-        Answer::Logs(records) => print(&command::render_logs(&records)),
+        Answer::Logs(records) => print(&command::render_logs(&records, &TimeZone::system())),
         other => return Err(format!("unexpected answer: {other:?}")),
     }
     Ok(0)
@@ -687,7 +688,7 @@ pub fn runs(target: &Target, tail: usize, json: bool) -> Result<u8, String> {
             max_runs,
             queued,
         } => {
-            print(&command::render_runs(&running, &ended));
+            print(&command::render_runs(&running, &ended, &TimeZone::system()));
             if let Some(line) = command::queue_line(max_runs, queued) {
                 print(&format!("{line}\n"));
             }

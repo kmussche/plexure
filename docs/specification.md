@@ -1161,7 +1161,9 @@ the tree is the session's, the same in every UI.
 
 ### Runs
 The Runs view is a table with per row the node, its status, the time of day the run
-started, how long it took and the parameters upstream of the node, as `name=value` with
+started (in the time zone of whoever looks: of the browser in the web UI, of the system in
+the native UI and on the command line; the times of log records likewise, and `--json` has
+them as `started_ms` and `time_ms`, milliseconds since the Unix epoch), how long it took and the parameters upstream of the node, as `name=value` with
 the values as they were entered when it started (`unset` without one; long values are cut
 off, and hovering shows all of them). First come the calls waiting to be confirmed (with a
 "Confirm" button), then the runs underway and then those which ended, each with the latest
@@ -2669,7 +2671,9 @@ menu), which opens (or closes) a tab with the table. Several can be open at once
   needs ("Auto"), or a fixed number (0 to 15, halves away from zero, computed exactly);
   the float format of the table does not apply to it. A datetime with a time zone is
   shown in its own zone (the time zone database is the system's, and bundled in the web
-  UI) or, with "in UTC", in UTC; one without is taken as UTC and shows no zone. A cell
+  UI) or, as chosen under "Time zone" in the menu, in the local zone, in UTC or in another
+  one picked from a searchable list; one without is a civil time, which is never converted
+  and shows no zone. A cell
   which is no integer, or out of range (years -9999 to 9999), stays as the worker sent it.
   Numeric formats are right aligned; copying copies what is shown; the choice is per tab
   and kept across restarts. Sorting, selecting and the values a selected row sets are

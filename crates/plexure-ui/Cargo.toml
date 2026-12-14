@@ -25,3 +25,7 @@ serde_json = "1.0.154"
 
 [dev-dependencies]
 egui_kittest = { version = "0.37.0", features = ["eframe"] }
+
+# The browser is asked for the zone times of day are written in.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+jiff = { workspace = true, features = ["js"] }

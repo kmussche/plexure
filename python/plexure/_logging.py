@@ -10,7 +10,6 @@ import logging
 import os
 import sys
 import threading
-import time
 import traceback
 from pathlib import Path
 
@@ -106,12 +105,12 @@ class Capture:
             if name.split(".")[0] == "__plexure__":
                 # The name the script is imported as says nothing.
                 name = self.stem + name.removeprefix("__plexure__")
-            clock = time.strftime("%H:%M:%S", time.localtime(record.created))
             self.send(
                 {
                     "event": "log",
                     "record": {
-                        "time": f"{clock}.{int(record.msecs):03d}",
+                        # Written in the zone of whoever looks.
+                        "time_ms": int(record.created * 1000),
                         "level": record.levelno,
                         "level_name": str(record.levelname),
                         "logger": name,

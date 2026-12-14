@@ -882,8 +882,8 @@ fn runs_which_ended_are_kept_across_reloads_until_cleared() {
     assert_eq!(double.outcome, Outcome::Done);
     assert_eq!(double.params[0].name, "double.x");
     assert_eq!(double.params[0].value.as_deref(), Some("4"));
-    // The time of day, e.g. `13:05:09`.
-    assert_eq!(double.started.len(), 8);
+    // An instant, not a time of day of the session's machine.
+    assert!(double.started_ms > 1_700_000_000_000);
     // Also of the parameters further up.
     assert_eq!(of("label").params, double.params);
 

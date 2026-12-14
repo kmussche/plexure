@@ -565,7 +565,7 @@ fn statistics_list_what_runs_took_per_node() {
         unit: plexure_core::table::TimeUnit::Micro,
     };
     for micros in ["2000000", "4000000", "5000000"] {
-        assert!(has(&harness, &formats.apply(&duration, micros)));
+        assert!(has(&harness, &formats.apply(&duration, micros, &plexure_core::TimeZone::UTC)));
     }
     assert!(!has(&harness, "Discarded"));
     // By name, then by the mean, the least first, then the largest.
@@ -1023,7 +1023,7 @@ fn the_log_is_shown_filtered_and_cleared() {
     let entry = |seq, level: u32, name: &str, message: &str| plexure_core::LogEntry {
         seq,
         record: plexure_core::LogRecord {
-            time: "12:00:00.000".into(),
+            time_ms: 43_200_000,
             level,
             level_name: if level < 30 { "INFO" } else { "WARNING" }.into(),
             logger: name.into(),
@@ -1083,7 +1083,7 @@ fn the_log_follows_the_selected_node_and_its_settings_survive_a_restart() {
     let entry = |seq, node: &str, message: &str| plexure_core::LogEntry {
         seq,
         record: plexure_core::LogRecord {
-            time: "12:00:00.000".into(),
+            time_ms: 43_200_000,
             level: 20,
             level_name: "INFO".into(),
             logger: "model".into(),
@@ -5676,6 +5676,29 @@ fn the_name_of_a_parameter_follows_its_box() {
     let name = harness.get_by_label("n.k").rect();
     let gap = name.left() - ticked.right();
     assert!((0.0..=12.0).contains(&gap), "{gap}");
+}
+
+#[test]
+fn runs_start_at_the_time_of_day_of_the_zone_shown_in() {
+    let mut g = GraphBuilder::new();
+    g.add_node("n", None, vec![], "int").unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    let run = mock.run_of(0);
+    finish(&mock, run, true);
+    let record = plexure_core::RunRecord {
+        node: "n".into(),
+        started_ms: 1_709_296_496_000,
+        ..Default::default()
+    };
+    harness.state_mut().runs.receive(crate::runs_view::RunUpdate::Browser {
+        records: vec![record],
+        replaces: false,
+    });
+    let zone = plexure_core::TimeZone::get("Asia/Kathmandu").unwrap();
+    harness.state_mut().zone = zone;
+    steps(&mut harness);
+    let ours = ("n".to_owned(), "18:19:56".to_owned());
+    assert!(harness.state().run_times().contains(&ours));
 }
 
 #[test]

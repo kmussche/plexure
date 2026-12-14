@@ -175,7 +175,7 @@ mod tests {
                 cancelling: false,
                 progress: None,
                 params: Vec::new(),
-                started: String::new(),
+                started_ms: 0,
                 job: None,
                 context: Default::default(),
                 hidden: false,
