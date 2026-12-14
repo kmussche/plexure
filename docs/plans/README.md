@@ -32,7 +32,7 @@ set is built on `feat/plans-usage`, in pull request 18.
 |---|------|------|-------|--------|
 | 01 | [Confirm upstream of an override](01-confirm-upstream-of-an-override.md) | M | – | done |
 | 02 | [Parameter row spacing](02-parameter-row-spacing.md) | S | – | done |
-| 03 | [Dataclass values](03-dataclass-values.md) | S | – | ready |
+| 03 | [Dataclass values](03-dataclass-values.md) | S | – | done |
 | 04 | [Decimals of durations](04-duration-decimals.md) | S | – | ready |
 | 05 | [Time zones](05-time-zones.md) | M | – | ready |
 | 06 | [Float format in arrays](06-float-format-in-arrays.md) | S | – | ready |

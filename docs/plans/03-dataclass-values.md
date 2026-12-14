@@ -55,3 +55,7 @@ Example: a dataclass node in `examples/`.
 
 `persist` and browser nodes with dataclasses. Both need the class found again and built
 from its fields, which is a decision of its own.
+
+## Done
+
+As planned. `is_structured` still decides what is stored; a new `is_tree` what is shown.

@@ -9,6 +9,7 @@ import array
 import base64
 import contextlib
 import copy
+import dataclasses
 import enum
 import importlib.util
 import inspect
@@ -1139,6 +1140,16 @@ def _is_model(value: Any) -> bool:
     return model is not None and isinstance(value, model)
 
 
+def _is_dataclass_type(cls: Any) -> bool:
+    """A dataclass of the user's. Those of Plexure, such as its shapes, are what
+    they are and not their fields."""
+    return (
+        isinstance(cls, type)
+        and dataclasses.is_dataclass(cls)
+        and cls.__module__.partition(".")[0] != "plexure"
+    )
+
+
 class Unreadable:
     """A field that could not be read, and why."""
 
@@ -1161,6 +1172,18 @@ def _model_fields(value) -> tuple[list[str], list]:
     return names, values
 
 
+def _dataclass_fields(value) -> tuple[list[str], list]:
+    """The names and values of what the ``repr`` of a dataclass shows."""
+    names = [field.name for field in dataclasses.fields(value) if field.repr]
+    values = []
+    for name in names:
+        try:
+            values.append(getattr(value, name))
+        except Exception as error:
+            values.append(Unreadable(error))
+    return names, values
+
+
 class Struct:
     """A snapshot of a value with children: the result as it was, so that in-place
     changes downstream do not show up."""
@@ -1173,7 +1196,7 @@ class Struct:
         # The keys are names of fields.
         self.field = False
         self.values: list = []
-        if _is_model(value):
+        if _is_model(value) or _is_dataclass_type(type(value)):
             self.kind = "model"
         elif isinstance(value, dict):
             self.kind = "dict"
@@ -1188,7 +1211,8 @@ class Struct:
         """Reads the children of the original."""
         value = self.original
         if self.kind == "model":
-            self.keys, self.values = _model_fields(value)
+            fields = _model_fields if _is_model(value) else _dataclass_fields
+            self.keys, self.values = fields(value)
             self.field = True
         elif self.kind == "dict":
             items = list(value.items())
@@ -1236,7 +1260,11 @@ def _is_structured(value: Any) -> bool:
     # Enums can be tuples, but are single values.
     if isinstance(value, enum.Enum):
         return False
-    return isinstance(value, (dict, list, tuple)) or _is_model(value)
+    return (
+        isinstance(value, (dict, list, tuple))
+        or _is_model(value)
+        or _is_dataclass_type(type(value))
+    )
 
 
 def _is_array(value: Any) -> bool:
@@ -1412,7 +1440,9 @@ def _return_check(annotation: object):
     if typing.is_typeddict(cls):
         cls = dict
     structures = (dict, list, tuple, enum.Enum, _model_class() or dict)
-    if isinstance(cls, type) and issubclass(cls, structures):
+    if isinstance(cls, type) and (
+        issubclass(cls, structures) or _is_dataclass_type(cls)
+    ):
         return lambda result: isinstance(result, cls)
     return None
 

@@ -1249,8 +1249,8 @@ above, these are shown:
   zoom and pixel values;
 - `matplotlib.figure.Figure`, `plotnine.ggplot` and plotnine compositions: "Show plot" (📈);
 - `plexure.ext.imgui.ImGui`: "Show plot" too, a view drawn with Dear ImGui (see "ImGui views");
-- `dict`, `list`, `tuple`, named tuples and pydantic models: "Show value" (🔍), a tree in
-  which data frames, arrays, images and figures can be opened too.
+- `dict`, `list`, `tuple`, named tuples, pydantic models and dataclasses: "Show value" (🔍),
+  a tree in which data frames, arrays, images and figures can be opened too.
 
 The annotation decides this. Other values are shown as text in the output table, with
 "Show text" (🗗) where it does not fit. Large data stays in the Python process, so size is no

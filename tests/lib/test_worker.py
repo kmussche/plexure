@@ -3237,3 +3237,46 @@ def test_parameters_is_read_only_and_a_mapping():
     assert repr(values) == "{'a': 1}"
     with pytest.raises(TypeError):
         values["b"] = 2  # type: ignore[index]
+
+
+DATACLASSES = """
+import dataclasses
+
+from plexure import Rectangle, node
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Point:
+    x: int
+    y: int
+
+@dataclasses.dataclass
+class Fit:
+    slope: float
+    points: list
+    hidden: int = dataclasses.field(default=0, repr=False)
+    unset: int = dataclasses.field(init=False)
+    again: object = None
+
+    def __post_init__(self):
+        self.again = self
+
+@node()
+def fit() -> Fit:
+    return Fit(1.5, [Point(1, 2), Rectangle(0, 0, 1, 1)])
+"""
+
+
+def test_dataclasses_are_shown_field_by_field(start):
+    worker, loaded = start(DATACLASSES)
+    assert loaded["graph"]["nodes"][0]["displayable"]
+    output = run(worker, 0, 1)
+    assert output["tree"] and not output["mismatch"]
+    top = tree(worker, 1)["Ok"]
+    assert (top["item"]["ty"], top["item"]["text"]) == ("Fit", "4 fields")
+    keys = [c["key"] for c in top["children"]]
+    assert keys == ["slope", "points", "unset", "again"]
+    assert [c["ty"] for c in top["children"]] == ["float", "list", "error", "Fit"]
+    point, shape = tree(worker, 1, [1])["Ok"]["children"]
+    assert (point["ty"], point["len"]) == ("Point", 2)
+    # A shape of Plexure is a value of its own, not its fields.
+    assert shape.get("len") is None

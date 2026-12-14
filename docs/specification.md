@@ -1656,7 +1656,8 @@ found in memory or in the database is shown whether or not the node is needed.
 For a node whose result is not there, the row has the button of its tab, chosen by the
 return annotation: 📋 for Polars data frames, 📈 for matplotlib figures, plotnine plots and
 ImGui views,
-🖼 for PIL images and `@image` nodes, 🔍 for dicts, lists, tuples and pydantic models. Else
+🖼 for PIL images and `@image` nodes, 🔍 for dicts, lists, tuples,
+pydantic models and dataclasses. Else
 (also for `object`) it is "▶". Once computed, the button is that of what was returned.
 
 A node returning a `Parameter` cannot be lazy: importing the file fails. A lazy node with
@@ -2591,14 +2592,19 @@ the annotated enum, or not one of the annotated literal values, gets the type wa
 
 ## Structured values
 Nodes can return dicts, lists, tuples and subclasses of those (such as named tuples and
-`TypedDict`s) and pydantic models, annotated as such (`dict`, `list[int]`,
+`TypedDict`s), pydantic models and dataclasses, annotated as such (`dict`, `list[int]`,
 `tuple[int, str]`, `MyModel`, ...). They can contain each other to any depth. They cannot be parameters. Only the type of the whole is
 checked against the annotation, not those of the elements.
 
 A pydantic (version 2) model is shown with the fields its `repr` shows: its fields and
 computed fields, without those with `repr=False`, and extra fields. A computed field that
-raises shows its error. Pydantic is an optional dependency (`plexure[pydantic]`). Other
-objects, dataclasses among them, are shown as text.
+raises shows its error. Pydantic is an optional dependency (`plexure[pydantic]`).
+
+A dataclass is shown in the same way, with the fields its `repr` shows, in the order of
+`dataclasses.fields`; a field which was never set shows its error. The dataclasses of
+Plexure itself, such as its shapes, are not taken apart. A dataclass is shown but not
+stored: a `persist` node returning one, or holding one, keeps nothing of it, and it cannot
+be given to browser nodes. Other objects are shown as text.
 
 The output table has a "Show value" button (and a short preview in the node's menu), which
 opens (or closes) a tab with the value as a tree. Several can be open at once.

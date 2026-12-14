@@ -4,6 +4,7 @@ Run `python examples/structured.py` to open it in the native UI, or
 `python examples/structured.py --web` to serve it in the web UI.
 """
 
+import dataclasses
 import sys
 from typing import NamedTuple
 
@@ -45,6 +46,20 @@ def report(values: list, stats: Statistics) -> dict:
         "frame": frame,
         "most common": frame["value"].value_counts(sort=True).head(3).to_dicts(),
     }
+
+
+@dataclasses.dataclass
+class Extremes:
+    lowest: int
+    highest: int
+    values: list[int]
+
+
+@node()
+@bind(values=samples)
+def extremes(values: list) -> Extremes:
+    "Dataclasses are shown field by field"
+    return Extremes(min(values), max(values), sorted(set(values)))
 
 
 class Bucket(BaseModel):

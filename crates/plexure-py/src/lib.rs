@@ -328,6 +328,31 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
         .replace("plexure._image.", "plexure."))
 }
 
+/// Whether results annotated like this can be seen as a tree: those which are
+/// [`is_structured`], and dataclasses, which are shown but not stored. Those of
+/// Plexure, such as its shapes, are what they are and not their fields.
+fn is_tree(annotation: &Bound<'_, PyAny>) -> PyResult<bool> {
+    if is_structured(annotation)? {
+        return Ok(true);
+    }
+    let py = annotation.py();
+    let origin = py
+        .import("typing")?
+        .call_method1("get_origin", (annotation,))?;
+    let class = if origin.is_none() {
+        annotation
+    } else {
+        &origin
+    };
+    let Ok(class) = class.cast::<PyType>() else {
+        return Ok(false);
+    };
+    let dataclass = py
+        .import("dataclasses")?
+        .call_method1("is_dataclass", (class,))?;
+    Ok(dataclass.is_truthy()? && !class.module()?.to_str()?.starts_with("plexure"))
+}
+
 /// Whether results annotated like this are structured, so that they can be seen
 /// as a tree: dicts, lists and tuples (and their subclasses, such as named
 /// tuples), and pydantic models.
@@ -3079,7 +3104,7 @@ fn register(
         }
     }
     let choice = Choice::of(&returns)?.is_some();
-    let displayable = defines.is_some() || choice || is_structured(&returns)?;
+    let displayable = defines.is_some() || choice || is_tree(&returns)?;
     // Choices can be tuples, but are single values.
     let stored_as = if choice { None } else { stored_as(&returns)? };
     let spec = decorations.image.and_then(|image| image.spec.as_ref());
