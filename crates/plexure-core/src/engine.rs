@@ -38,7 +38,7 @@ use crate::saved::SavedValue;
 use crate::select::{
     self, CellValue, Mark, PickedRow, RowQuery, SavedSelection, Selected, TableRef,
 };
-use crate::state::StoredTable;
+use crate::state::{Confirmation, StoredTable};
 use crate::table::{Page, PageQuery};
 use crate::value::{Kind, Limits};
 use chosen::{Choice, Chosen};
@@ -530,6 +530,78 @@ impl Engine {
         self.instances.set_in(context, node, NodeState::Waiting);
         self.schedule();
         self.confirmed = None;
+    }
+
+    /// The calls which wait to be confirmed, once for each context which
+    /// shows them: the one which has the node waiting, or for an input
+    /// overriding parameters the one of the node with that input. The main
+    /// context comes first, and what a context has itself before what it asks
+    /// for by overriding.
+    pub fn confirmations(&self) -> Vec<Confirmation> {
+        let mut ids = self.contexts.ids();
+        ids.sort_by_key(|&c| (self.contexts.is_hidden(c), c != self.main, c));
+        let mut found: Vec<Confirmation> = Vec::new();
+        for context in ids.into_iter().filter(|&c| !self.dormant(c)) {
+            let visible = self.contexts.visible(context);
+            for (node, state) in self.instances.iter_in(context) {
+                let NodeState::Blocked { node: asked, run } = *state else {
+                    continue;
+                };
+                // Only where it is the node itself which asks.
+                let known = |c: &Confirmation| c.run == run && c.context == visible;
+                if asked != node || found.iter().any(known) {
+                    continue;
+                }
+                let (consumer, overridden) = self.asked_by(context, node, run);
+                found.push(Confirmation {
+                    node,
+                    run,
+                    context: visible,
+                    consumer,
+                    overridden,
+                    params: self.run_params_in(context, node),
+                });
+            }
+        }
+        found
+    }
+
+    /// For a hidden context: the node whose input overriding parameters waits
+    /// for the call `run` of `asked` there, and what is overridden on the way.
+    fn asked_by(
+        &self,
+        mut context: ContextId,
+        asked: NodeId,
+        run: RunId,
+    ) -> (Option<NodeId>, Vec<RunParam>) {
+        let mut consumer = None;
+        let mut overridden = BTreeMap::new();
+        let waits = NodeState::Blocked { node: asked, run };
+        while let Some(found) = self.contexts.get(context)
+            && let Some(overrides) = &found.overrides
+        {
+            let parent = found.parent;
+            let graph = self.chosen.graph(parent);
+            let asking = |node: &&crate::graph::Node| {
+                *self.instances.state_in(parent, node.id) == waits
+                    && node
+                        .inputs
+                        .iter()
+                        .any(|i| overrides_of(i).as_ref() == Some(overrides))
+            };
+            consumer = graph.nodes().iter().find(asking).map(|n| n.id);
+            for (&key, value) in overrides {
+                // What is overridden nearer the node is in effect there.
+                overridden.entry(key).or_insert_with(|| value.clone());
+            }
+            context = parent;
+        }
+        let graph = self.chosen.graph(context);
+        let overridden = overridden.into_iter().map(|(key, value)| RunParam {
+            name: graph.parameter_label(key),
+            value: Some(value),
+        });
+        (consumer, overridden.collect())
     }
 
     /// Runs a node the user stopped after all, or a lazy one which nothing

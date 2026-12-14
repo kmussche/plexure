@@ -61,3 +61,9 @@ Engine: the example above, and `c` not using the override (one confirmation).
 ## Docs
 
 Spec (confirm, overrides).
+
+## Done
+
+As planned. The snapshot carries the waiting calls (`Snapshot::confirmations`), which the
+Runs view and the rows are made from; the row of the node to be confirmed has its button
+beside the value, so that "Show result" stays.

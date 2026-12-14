@@ -5589,6 +5589,48 @@ fn calls_are_confirmed_in_the_runs_panel_or_the_row() {
 }
 
 #[test]
+fn a_call_asked_for_by_an_override_can_be_confirmed() {
+    let mut g = GraphBuilder::new();
+    let method = g.add_parameter("str", Some("method".into()));
+    let input = |name: &str, binding| plexure_core::Input {
+        name: name.into(),
+        ty: "str".into(),
+        binding,
+        default: None,
+        choices: None,
+        transform: None,
+        overrides: Vec::new(),
+    };
+    let own = input("method", Binding::Parameter { parameter: method });
+    let c = g.add_node("c", None, vec![own], "int").unwrap();
+    g.nodes[c.0].confirm = true;
+    let mut through = input("x", Binding::Node { node: c });
+    through.overrides = vec![plexure_core::Override {
+        key: ParamKey::Explicit { parameter: method },
+        value: "exact".into(),
+    }];
+    g.add_node("a", None, vec![through], "int").unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    let key = ParamKey::Explicit { parameter: method };
+    mock.update(|s| s.engine.set_parameter(key, Some("fast".into())));
+    steps(&mut harness);
+
+    // The user's own call.
+    harness.get_by_label("confirm c").click();
+    steps(&mut harness);
+    finish(&mock, mock.run_of(0), true);
+    steps(&mut harness);
+    // The one of the override: on the rows of both, and in Runs.
+    assert!(has(&harness, "waiting for confirmation of c"));
+    harness.get_by_label("confirm running c for a");
+    harness.get_by_label("confirm a");
+    harness.get_by_label("confirm c for a").click();
+    steps(&mut harness);
+    mock.run_of(0);
+    assert!(!has(&harness, "waiting for confirmation of c"));
+}
+
+#[test]
 fn lazy_nodes_are_computed_for_their_tabs_or_on_request() {
     let mut g = GraphBuilder::new();
     let config = g.add_node("config", None, vec![], "dict").unwrap();

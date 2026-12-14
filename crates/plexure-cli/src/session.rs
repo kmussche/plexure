@@ -18,7 +18,7 @@ use plexure_core::job::{
 };
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
-    ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, ContextSnapshot,
+    Confirmation, ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, ContextSnapshot,
     DEFAULT_MAX_RUNS, DataReply, Demand, DirQuery, DocQuery, Engine, FileDoc, FileReply, FrameData,
     Graph, ImageData, ImageQuery, InteractQuery, Job, JobId, JobStatus, Jobs, Listing, LogBatch,
     LogBuffer, LogRecord, NodeAction, NodeState, OpenSession, Outcome, Page, PageQuery, ParamKey,
@@ -1879,10 +1879,21 @@ impl Session {
         let states = engine.node_states();
         match action {
             NodeCommand::Confirm => {
-                let Some(NodeState::Blocked { run, .. }) = states.get(node.0) else {
+                // Its own call, else one an input overriding parameters asks
+                // for, which no node shows as its own.
+                let main = state.shown.contexts.main();
+                let asked = || {
+                    let calls = engine.confirmations().into_iter();
+                    let here = |c: &Confirmation| c.node == node && c.context == main;
+                    calls.into_iter().find(here).map(|c| c.run)
+                };
+                let run = match states.get(node.0) {
+                    Some(NodeState::Blocked { run, .. }) => Some(*run),
+                    _ => asked(),
+                };
+                let Some(run) = run else {
                     return Err(format!("`{name}` does not wait to be confirmed"));
                 };
-                let run = *run;
                 state.shown.engine_mut().confirm(run);
             }
             NodeCommand::Cancel => {
@@ -2955,12 +2966,28 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
                 run
             })
             .collect(),
+        confirmations: confirmations(shown, client),
         contexts: client
             .map(|client| client_contexts(shown, client))
             .unwrap_or_default(),
         jobs: shown.job_statuses(),
         scopes: shown.scopes.snapshots(shown.engine()),
     }
+}
+
+/// The calls waiting to be confirmed which `client` can name the context of.
+fn confirmations(shown: &Computed, client: Option<u64>) -> Vec<Confirmation> {
+    let main = shown.contexts.main();
+    let calls = shown.engine().confirmations().into_iter();
+    calls
+        .filter_map(|mut call| {
+            call.context = match call.context {
+                context if context == main => ROOT_CONTEXT,
+                context => shown.contexts.client_id(client?, context)?,
+            };
+            Some(call)
+        })
+        .collect()
 }
 
 /// The contexts `client` made, with the records of their key values.

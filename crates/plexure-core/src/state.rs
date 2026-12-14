@@ -10,6 +10,28 @@ use crate::table::TableInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// A call of a `confirm` node which waits for the user.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Confirmation {
+    /// The node whose call it is.
+    pub node: NodeId,
+    /// The ticket, see [`crate::UiAction::Confirm`].
+    pub run: u64,
+    /// The context to confirm it in, `0` for the main scope.
+    #[serde(default)]
+    pub context: ContextId,
+    /// The node whose input overriding parameters asks for the call, if one
+    /// does: no context which shows has the node waiting then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumer: Option<NodeId>,
+    /// What that input overrides.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overridden: Vec<RunParam>,
+    /// Those the call would run with.
+    #[serde(default)]
+    pub params: Vec<RunParam>,
+}
+
 /// A computation that is underway.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Run {
@@ -213,6 +235,10 @@ pub struct Snapshot {
     #[serde(default)]
     pub cached: std::collections::BTreeSet<NodeId>,
     pub running: Vec<Run>,
+    /// The calls waiting to be confirmed, those for inputs overriding
+    /// parameters among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confirmations: Vec<Confirmation>,
     #[serde(default)]
     pub flushes: Flushes,
     #[serde(default)]

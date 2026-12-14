@@ -16,7 +16,7 @@ use egui::{
     TextStyle, TextWrapMode, Ui, UiBuilder,
 };
 use plexure_core::database::unversioned;
-use plexure_core::{
+use plexure_core::{Confirmation, 
     Choices, ContextId, Kind, Limits, NodeId, NodeState, Origin, Param, ParamKey, ParamState,
     Progress, Run, ValueQuery, ValueType, ViewKind,
 };
@@ -1554,7 +1554,74 @@ fn literal(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
         });
         return;
     }
+    // Another node asks for a call of this one with other values: the row
+    // keeps showing its own, and can give the confirmation.
+    let own = call_elsewhere(app, id).filter(|call| call.node == id);
+    if let Some(call) = own {
+        let consumer = call.consumer.and_then(|c| app.snapshot.graph.node(c));
+        let name = app.snapshot.graph.node(id).map_or("?", |n| &n.name);
+        let label = format!(
+            "confirm {name} for {}",
+            consumer.map_or("?", |n| &n.name)
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            confirm_button(app, ui, &call, label);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                computed(app, ui, id);
+            });
+        });
+        return;
+    }
     computed(app, ui, id);
+}
+
+/// A call waiting in the scope the rows show which the row of `id` can confirm,
+/// other than that the node itself is shown to wait for: one of `id` asked for
+/// by an input overriding parameters, or one which such an input of `id` asks
+/// for.
+fn call_elsewhere(app: &PlexureApp, id: NodeId) -> Option<Confirmation> {
+    let context = app.panel_address();
+    let shown = shown_state(app, id);
+    let calls = app.snapshot.confirmations.iter();
+    calls
+        .filter(|call| call.context == context && call.consumer.is_some())
+        .find(|call| {
+            let own = NodeState::Blocked {
+                node: id,
+                run: call.run,
+            };
+            (call.node == id || call.consumer == Some(id)) && shown != Some(&own)
+        })
+        .cloned()
+}
+
+/// The button confirming a call asked for by an input overriding parameters.
+fn confirm_button(app: &mut PlexureApp, ui: &mut Ui, call: &Confirmation, label: String) {
+    let graph = &app.snapshot.graph;
+    let name = |id| graph.node(id).map_or("?", |n| &n.name);
+    let values: Vec<String> = call
+        .overridden
+        .iter()
+        .map(|p| format!("{}={}", p.name, p.value.as_deref().unwrap_or("unset")))
+        .collect();
+    let hint = format!(
+        "Confirm: run `{}` with {} for `{}`",
+        name(call.node),
+        values.join(", "),
+        call.consumer.map_or("?", name),
+    );
+    let button = ui.add_enabled(app.reaches(call.run), egui::Button::new(icons::CONFIRM));
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    if button.on_hover_text(hint).clicked()
+        && let Some(backend) = &mut app.backend
+    {
+        let action = UiAction::Confirm {
+            run: call.run,
+            context: call.context,
+        };
+        backend.send(ui.ctx(), action);
+        ui.ctx().request_repaint();
+    }
 }
 
 fn computed(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
@@ -1628,6 +1695,12 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
     }
     if matches!(shown_state(app, id), Some(NodeState::Cancelled { node }) if *node == id) {
         return run_again_button(app, ui, id, &name);
+    }
+    // Also of a node waiting for a call which an input of it asks for by
+    // overriding parameters: there is no row of that call's own.
+    let asked_for = call_elsewhere(app, id).filter(|call| call.consumer == Some(id));
+    if let Some(call) = asked_for {
+        return confirm_button(app, ui, &call, format!("confirm {name}"));
     }
     if let Some(&NodeState::Blocked { node, run }) = shown_state(app, id)
         && node == id

@@ -1615,7 +1615,15 @@ Once all its inputs are there, the node is **blocked** instead of running. It, a
 downstream of it, does not run: its row says "needs confirmation", those downstream
 "waiting for confirmation of <node>". The Runs view lists it first, with a "Confirm"
 button; its row in the output table has a "✔" button
-doing the same.
+doing the same. The Runs view lists every waiting call, of every scope and tab, with the
+parameters it would run with.
+
+A call can be asked for by an input which overrides parameters (see "Overrides"): then
+the node's own result, for the user's values, may well be there while the node taking the
+input waits. That call is confirmed on its own, apart from the user's: on the row of the
+node taking the input, on the row of the node to be confirmed (beside its value), in the
+Runs view, or with `plexure confirm NODE`, which confirms the node's own call first if
+that waits too.
 
 - Every call is confirmed on its own: after a change of an input, Recompute, a reload, or
   a change of the theme which would draw its figures again.

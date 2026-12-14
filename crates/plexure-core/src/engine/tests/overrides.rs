@@ -311,3 +311,72 @@ fn an_override_may_choose_the_branch_of_a_conditional_binding() {
     e.set_parameter(key(p), Some("4".into()));
     assert_eq!(nodes(&finish(&mut e)), [0, 2, 3]);
 }
+
+/// `c(method)`, to be confirmed, `b(c)` and `a(override(b, method="exact"))`,
+/// with what the override affects, or not (`k`, which only `b` uses).
+fn confirming_upstream(overridden: ParamKey) -> Engine {
+    let mut g = GraphBuilder::new();
+    let method = g.add_parameter("str", Some("method".into()));
+    let k = g.add_parameter("str", Some("k".into()));
+    let one = |name: &str, parameter| input(name, "float", Binding::Parameter { parameter });
+    let c = g
+        .add_node("c", None, vec![one("method", method)], "float")
+        .unwrap();
+    g.nodes[c.0].confirm = true;
+    let from = |node| input("x", "float", Binding::Node { node });
+    let b = g
+        .add_node("b", None, vec![from(c), one("k", k)], "float")
+        .unwrap();
+    let mut through = from(b);
+    through.overrides = vec![Override {
+        key: overridden,
+        value: "other".into(),
+    }];
+    g.add_node("a", None, vec![through], "float").unwrap();
+    let mut e = engine(g.build().unwrap());
+    // `method` and `tolerance` of [`solving`] are `method` and `k` here.
+    e.set_parameters(vec![
+        (METHOD, Some("own".into())),
+        (TOLERANCE, Some("1".into())),
+    ]);
+    e
+}
+
+#[test]
+fn a_call_asked_for_by_an_override_is_listed_to_be_confirmed() {
+    let mut e = confirming_upstream(METHOD);
+    let calls = e.confirmations();
+    // The user's own first, then the one of the override.
+    let consumers: Vec<_> = calls.iter().map(|c| c.consumer).collect();
+    assert_eq!(consumers, [None, Some(NodeId(2))]);
+    let [own, asked] = &calls[..] else {
+        panic!("{calls:?}");
+    };
+    assert_eq!((asked.node, asked.context), (NodeId(0), ROOT));
+    assert_eq!(asked.overridden[0].value.as_deref(), Some("other"));
+    assert_eq!(asked.params[0].value.as_deref(), Some("other"));
+    assert_eq!(own.params[0].value.as_deref(), Some("own"));
+
+    // Confirming one does not confirm the other.
+    e.confirm(own.run);
+    finish(&mut e);
+    assert!(matches!(e.node_states()[1], NodeState::Done { .. }));
+    let left = e.confirmations();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].run, asked.run);
+    e.confirm(asked.run);
+    finish(&mut e);
+    assert!(matches!(e.node_states()[2], NodeState::Done { .. }));
+    assert!(e.confirmations().is_empty());
+}
+
+#[test]
+fn an_override_which_does_not_reach_a_confirm_node_shares_its_call() {
+    let mut e = confirming_upstream(TOLERANCE);
+    let calls = e.confirmations();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].consumer, None);
+    e.confirm(calls[0].run);
+    finish(&mut e);
+    assert!(matches!(e.node_states()[2], NodeState::Done { .. }));
+}

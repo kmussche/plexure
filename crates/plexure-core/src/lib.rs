@@ -56,7 +56,7 @@ pub use files::{DirQuery, Entry, Listing, PathListing, PathQuery};
 pub use frontend::{ActionRequest, UiAction, UiQuery, UiReply};
 pub use graph::{
     Binding, DefaultValue, Direction, Edge, EdgeGroup, EdgeKind, Followed, Graph, GraphBuilder,
-    GraphError, Input, Metadata, MetadataId, Node, NodeId, ParamId, ParamKey, ParamOrNode,
+    GraphError, Input, Metadata, MetadataId, Node, NodeId, Override, ParamId, ParamKey, ParamOrNode,
     Parameter, Passes, PersistMode, Query, Region, ResultKind, Selector, Storage, Vertex, ViewKind,
 };
 pub use history::{
@@ -99,7 +99,7 @@ pub use select::{
 };
 pub use shapes::{Shape, parse_color};
 pub use state::{
-    ContextSnapshot, Demand, NodeAction, OpenSession, PyodideMode, Run, ScopeSnapshot, Snapshot,
+    Confirmation, ContextSnapshot, Demand, NodeAction, OpenSession, PyodideMode, Run, ScopeSnapshot, Snapshot,
     StoredTable, Storing,
 };
 pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};

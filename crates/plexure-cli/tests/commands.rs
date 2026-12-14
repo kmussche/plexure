@@ -508,6 +508,38 @@ def drawn_on() -> numpy.ndarray:
 ";
 
 #[test]
+fn a_call_asked_for_by_an_override_is_confirmed_by_the_name_of_its_node() {
+    let project = Project::new();
+    project.write(
+        "\
+from plexure import Parameter, bind, node, override
+
+@node(confirm=True)
+@bind(method=Parameter[str]('method'))
+def costly(method: str = 'fast') -> str:
+    return method
+
+@node()
+@bind(x=costly)
+def doubled(x: str) -> str:
+    return x + x
+
+@node()
+@bind(x=override(doubled, method='exact'))
+def exact(x: str) -> str:
+    return x
+",
+    );
+    project.ok(&["start", "model.py"]);
+    project.ok(&["confirm", "costly"]);
+    assert_eq!(project.ok(&["show", "doubled"]), "fastfast\n");
+    assert_eq!(project.run(&["show", "exact"]).0, 4);
+    // The call of the override, which no node shows as its own.
+    project.ok(&["confirm", "costly"]);
+    assert_eq!(project.ok(&["show", "exact"]), "exactexact\n");
+}
+
+#[test]
 fn nodes_are_confirmed_cancelled_recomputed_and_their_history_read() {
     let project = Project::new();
     project.write(ACTIONS);

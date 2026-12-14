@@ -131,6 +131,8 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
   in the browser, and the server ends with the session.
 - `confirm NODE` confirms the call of a `@node(confirm=True)` node which the node
   waits for. **An AI agent must ask the user first**: the confirmation is theirs to give.
+  An input which overrides parameters can ask for a call of its own, with other values:
+  confirm it by the same name, after the node's own if that waits too.
 - `cancel NODE` asks its run to stop (it needs an input annotated `Run` or `ShouldStop`), `resume NODE` runs it again,
   `recompute NODE` computes it and what depends on it anew. `clear NODE` removes what is
   stored of it and of what depends on it, in the database and in memory; what is shown

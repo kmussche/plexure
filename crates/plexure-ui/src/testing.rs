@@ -272,6 +272,19 @@ impl Mock {
             max_runs: state.max_runs,
             max_runs_fixed: state.max_runs_fixed,
             queued: state.engine.queued(),
+            confirmations: {
+                let main = state.engine.main();
+                let calls = state.engine.confirmations().into_iter();
+                calls
+                    .filter_map(|mut call| {
+                        call.context = match call.context {
+                            context if context == main => 0,
+                            context => state.contexts.client_id(0, context)?,
+                        };
+                        Some(call)
+                    })
+                    .collect()
+            },
             file: state.file.clone(),
             graph_file: state.graph_file.clone(),
             awaiting_restore: state.awaiting_restore,

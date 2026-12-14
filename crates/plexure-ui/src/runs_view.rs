@@ -6,7 +6,7 @@ use crate::records::Update;
 use crate::spinner::spinner;
 use crate::{PlexureApp, icons};
 use egui::{Align, Layout, RichText, Ui};
-use plexure_core::{NodeId, NodeState, Outcome, Run, RunParam, RunRecord};
+use plexure_core::{Confirmation, NodeId, NodeState, Outcome, Run, RunContext, RunParam, RunRecord};
 use plexure_core::{ROOT_CONTEXT, UiAction};
 
 pub type RunUpdate = Update<RunRecord>;
@@ -43,9 +43,9 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
             }
             ui.end_row();
             // First, as they are for the user to act on.
-            for &(node, run) in &blocked {
-                if blocked_row(app, ui, node, run) {
-                    confirm = Some(run);
+            for call in &blocked {
+                if blocked_row(app, ui, call) {
+                    confirm = Some((call.run, call.context));
                 }
             }
             // The latest first.
@@ -61,14 +61,8 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
             }
         });
     if let Some(backend) = &mut app.backend {
-        if let Some(run) = confirm {
-            backend.send(
-                ui.ctx(),
-                UiAction::Confirm {
-                    run,
-                    context: ROOT_CONTEXT,
-                },
-            );
+        if let Some((run, context)) = confirm {
+            backend.send(ui.ctx(), UiAction::Confirm { run, context });
             ui.ctx().request_repaint();
         }
         if let Some(run) = cancel {
@@ -78,15 +72,42 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     }
 }
 
-/// The calls waiting to be confirmed, as node and what to confirm.
-fn blocked(app: &PlexureApp) -> Vec<(NodeId, u64)> {
-    let states = app.snapshot.nodes.iter().enumerate();
-    states
-        .filter_map(|(i, state)| match *state {
-            NodeState::Blocked { node, run } if node.0 == i => Some((node, run)),
-            _ => None,
-        })
-        .collect()
+/// The calls waiting to be confirmed, of every scope and tab, and those which
+/// inputs overriding parameters ask for; each once.
+fn blocked(app: &PlexureApp) -> Vec<Confirmation> {
+    let mut calls: Vec<Confirmation> = Vec::new();
+    for call in &app.snapshot.confirmations {
+        if !calls.iter().any(|c| c.run == call.run) {
+            calls.push(call.clone());
+        }
+    }
+    // Those of nodes the browser computes, which the session does not know.
+    let graph = &app.snapshot.graph;
+    for (i, state) in app.snapshot.nodes.iter().enumerate() {
+        let NodeState::Blocked { node, run } = *state else {
+            continue;
+        };
+        if node.0 != i || calls.iter().any(|c| c.run == run) {
+            continue;
+        }
+        let value = |key| {
+            let param = app.snapshot.params.iter().find(|p| p.key == key);
+            param.and_then(|p| p.state.text.clone())
+        };
+        let params = graph.parameter_set(node).iter().map(|&key| RunParam {
+            name: graph.parameter_label(key),
+            value: value(key),
+        });
+        calls.push(Confirmation {
+            node,
+            run,
+            context: ROOT_CONTEXT,
+            params: params.collect(),
+            consumer: None,
+            overridden: Vec::new(),
+        });
+    }
+    calls
 }
 
 fn node_name(app: &PlexureApp, node: NodeId) -> &str {
@@ -119,34 +140,33 @@ fn whereabouts(app: &PlexureApp, run: &Run, since: f64) -> String {
 }
 
 /// A call waiting to be confirmed; whether it was.
-fn blocked_row(app: &PlexureApp, ui: &mut Ui, node: NodeId, run: u64) -> bool {
-    let name = node_name(app, node);
-    name_cell(ui, name, "blocked", "");
-    let enabled = app.reaches(run);
+fn blocked_row(app: &PlexureApp, ui: &mut Ui, call: &Confirmation) -> bool {
+    let name = node_name(app, call.node);
+    let mut details = Vec::new();
+    if let Some(consumer) = call.consumer {
+        let overridden = parameter_text(&call.overridden, call.overridden.len(), ", ");
+        let consumer = node_name(app, consumer);
+        details.push(format!("For `{consumer}`, which overrides {overridden}"));
+    }
+    if call.context != ROOT_CONTEXT {
+        let place = app.run_context_name(RunContext::Own(call.context), false);
+        details.push(format!("Waiting in {place}"));
+    }
+    name_cell(ui, name, "blocked", &details.join("\n"));
+    let enabled = app.reaches(call.run);
     let button = ui.add_enabled(enabled, egui::Button::new("Confirm").small());
     button.widget_info(|| {
-        let label = format!("confirm running {name}");
+        let mut label = format!("confirm running {name}");
+        if let Some(consumer) = call.consumer {
+            label = format!("{label} for {}", node_name(app, consumer));
+        }
         egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
     });
     let confirmed = button.on_hover_text("Run this node").clicked();
     ui.label("");
     ui.label("");
     // What it would run with.
-    let graph = &app.snapshot.graph;
-    let values: Vec<RunParam> = graph
-        .parameter_set(node)
-        .iter()
-        .map(|&key| RunParam {
-            name: graph.parameter_label(key),
-            value: app
-                .snapshot
-                .params
-                .iter()
-                .find(|p| p.key == key)
-                .and_then(|p| p.state.text.clone()),
-        })
-        .collect();
-    parameters(ui, &values, None);
+    parameters(ui, &call.params, None);
     ui.end_row();
     confirmed
 }
