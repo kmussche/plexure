@@ -2,8 +2,9 @@
 
 Run `python examples/times.py` to open it in the native UI, or
 `python examples/times.py --web` to serve it in the web UI. Open the table of a node
-and choose a format in its "Times" menu: Unix timestamps, ISO 8601, the time zone's
-own time or UTC, durations as `1d 02:03:04.5`, in words or in total seconds.
+and choose a format in its "Times" menu: Unix timestamps, ISO 8601, the column's own
+time zone, the local one, UTC or another, durations as `1d 02:03:04.5`, in words or in
+total seconds with a number of decimals.
 """
 
 import datetime as dt

@@ -6,7 +6,9 @@ Run `python examples/arrays.py` to open it in the native UI, or
 
 import sys
 
+# numpy before polars: importing them the other way round crashes with nixpkgs.
 import numpy as np
+import polars as pl
 
 import plexure
 from plexure import bind, node
@@ -23,6 +25,19 @@ def signal(samples: int = 200, frequency: float = 3.0) -> np.ndarray:
 def multiplication(size: int = 12) -> np.ndarray:
     "Two axes: the columns are numbered, the rows are counted by the table"
     return np.arange(1, size + 1)[:, None] * np.arange(1, size + 1)
+
+
+@node()
+@bind(wave=signal)
+def windows(wave: np.ndarray, width: int = 4) -> pl.DataFrame:
+    "Lists and arrays of floats in a cell follow the float format of the table too"
+    starts = range(0, len(wave) - width + 1, width)
+    return pl.DataFrame(
+        {
+            "start": list(starts),
+            "values": [wave[i : i + width].tolist() for i in starts],
+        }
+    )
 
 
 @node()

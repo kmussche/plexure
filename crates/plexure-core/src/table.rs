@@ -53,6 +53,29 @@ impl Column {
 }
 
 impl Column {
+    /// Whether the cells are Polars lists or arrays of floats, however deep:
+    /// `List(Float64)`, `Array(Float32, shape=(3,))`, `List(List(Float64))`.
+    fn is_nested_float(&self) -> bool {
+        let mut item = self.dtype.as_str();
+        let mut nested = false;
+        while let Some(inner) = item
+            .strip_prefix("List(")
+            .or_else(|| item.strip_prefix("Array("))
+        {
+            (item, nested) = (inner, true);
+        }
+        nested
+            && ["Float32)", "Float64)", "Float32,", "Float64,"]
+                .iter()
+                .any(|float| item.starts_with(float))
+    }
+
+    /// Whether the float format of a table applies to its cells: those of
+    /// floats, and of lists and arrays of floats.
+    pub fn has_floats(&self) -> bool {
+        self.is_float() || self.is_nested_float()
+    }
+
     /// What the column holds, if dates, times or durations: its cells are then
     /// integers to be written with [`TimeFormats::apply`].
     pub fn temporal(&self) -> Option<Temporal> {
@@ -75,6 +98,35 @@ pub enum FloatFormat {
 impl FloatFormat {
     /// The most decimals or digits.
     pub const MAX_DIGITS: u8 = 15;
+
+    /// The cell `text` of `column` in this format: the number, or every number
+    /// of a list or array of floats.
+    pub fn apply_to<'a>(&self, column: &Column, text: &'a str) -> Cow<'a, str> {
+        if *self == Self::Auto || !column.has_floats() {
+            return Cow::Borrowed(text);
+        }
+        if column.is_float() {
+            return self.apply(text);
+        }
+        // As the worker wrote it: `str` of a Python list, cut off with `…`.
+        let between = |c: char| matches!(c, '[' | ']' | ',' | ' ' | '…');
+        let mut written = String::with_capacity(text.len());
+        let mut rest = text;
+        while !rest.is_empty() {
+            let end = rest.find(between).unwrap_or(rest.len());
+            let (number, after) = rest.split_at(end);
+            // What was cut off is not the number it looks like.
+            if after.starts_with('…') {
+                written.push_str(number);
+            } else {
+                written.push_str(&self.apply(number));
+            }
+            let mut after = after.chars();
+            written.extend(after.next());
+            rest = after.as_str();
+        }
+        Cow::Owned(written)
+    }
 
     /// `cell` written in this format. What is no finite number (`nan`, `inf`,
     /// empty or other text) stays as it is.
@@ -157,6 +209,34 @@ pub struct Page {
 mod tests {
     use super::*;
     use crate::clock::TimeZone;
+
+    #[test]
+    fn the_float_format_applies_inside_lists_and_arrays_of_floats() {
+        let of = |dtype: &str, cell: &str| {
+            let column = Column {
+                name: "c".into(),
+                dtype: dtype.into(),
+            };
+            FloatFormat::Fixed(2).apply_to(&column, cell).into_owned()
+        };
+        assert_eq!(of("List(Float64)", "[0.123456, 2.0]"), "[0.12, 2.00]");
+        assert_eq!(of("Array(Float32, shape=(2,))", "[1e-10, -2.0]"), "[0.00, -2.00]");
+        assert_eq!(
+            of("List(List(Float64))", "[[1.5], [2.5, inf], None, nan]"),
+            "[[1.50], [2.50, inf], None, nan]"
+        );
+        assert_eq!(of("List(Float64)", "[]"), "[]");
+        // A number which was cut off stays as it is.
+        assert_eq!(of("List(Float64)", "[1.0, 2.34…"), "[1.00, 2.34…");
+        for (dtype, cell) in [
+            ("List(String)", "['1.5', '2.5']"),
+            ("List(Int64)", "[1, 2]"),
+            ("Struct({'x': Float64})", "{'x': 1.0}"),
+            ("List(Struct({'x': Float64}))", "[{'x': 1.0}]"),
+        ] {
+            assert_eq!(of(dtype, cell), cell, "{dtype}");
+        }
+    }
 
     #[test]
     fn floats_are_written_in_the_chosen_format() {

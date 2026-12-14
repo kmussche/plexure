@@ -2652,7 +2652,9 @@ menu), which opens (or closes) a tab with the table. Several can be open at once
   fixed number of decimals or scientific notation with a number of decimals (0 to 15).
   It is done in the UI on the text of the cells (`FloatFormat`, `plexure-core/src/table.rs`),
   so it works the same for stored results; `nan`, `inf`, empty cells and text which is not
-  a number stay as they are. Formatted columns are right aligned; copying copies what is
+  a number stay as they are. It also applies to every number of Polars `List` and `Array`
+  columns of floats, however deep (a number cut off with the cell stays as it is); structs
+  are left alone. Formatted columns are right aligned; copying copies what is
   shown. The choice is kept with the tab across restarts.
 - Dates, times and durations: columns of Polars `Date`, `Time`, `Datetime` (any unit, with
   or without time zone) and `Duration`, and numpy `datetime64`/`timedelta64` (units from

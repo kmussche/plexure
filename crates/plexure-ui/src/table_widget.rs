@@ -158,8 +158,8 @@ fn cell_text(
     local: &TimeZone,
 ) -> (String, bool) {
     match cell {
-        Cell::Value(text) if column.is_float() && settings.float_format != FloatFormat::Auto => {
-            (settings.float_format.apply(&text).into_owned(), false)
+        Cell::Value(text) if column.has_floats() && settings.float_format != FloatFormat::Auto => {
+            (settings.float_format.apply_to(column, &text).into_owned(), false)
         }
         Cell::Value(text) => match column.temporal() {
             Some(temporal) => (
@@ -524,7 +524,7 @@ impl Table<'_> {
                     let info = &rows.columns()[column];
                     out.widths.push((info.name.clone(), width));
                     let temporal = info.temporal();
-                    let float = info.is_float() && settings.float_format != FloatFormat::Auto;
+                    let float = info.has_floats() && settings.float_format != FloatFormat::Auto;
                     // Numbers are aligned to the right, and so is their header.
                     let right = float
                         || temporal
@@ -673,7 +673,7 @@ pub(crate) fn menus(
 ) {
     columns_menu(ui, settings, rows, range, look, types_hidden);
     let columns = rows.columns();
-    if columns.iter().any(|c| c.is_float()) {
+    if columns.iter().any(|c| c.has_floats()) {
         float_menu(ui, &mut settings.float_format);
     }
     if columns.iter().any(|c| c.temporal().is_some()) {

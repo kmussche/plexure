@@ -92,11 +92,12 @@ def test_arrays_example_returns_arrays_which_are_tables():
     assert [n["name"] for n in nodes] == [
         "signal",
         "multiplication",
+        "windows",
         "volumes",
         "volume",
         "results",
     ]
-    assert [n.get("view") for n in nodes] == ["table"] * 4 + ["value"]
+    assert [n.get("view") for n in nodes] == ["table"] * 5 + ["value"]
 
 
 @pytest.mark.skipif(not EXAMPLES.is_dir(), reason="examples not available")

@@ -3280,3 +3280,31 @@ def test_dataclasses_are_shown_field_by_field(start):
     assert (point["ty"], point["len"]) == ("Point", 2)
     # A shape of Plexure is a value of its own, not its fields.
     assert shape.get("len") is None
+
+
+NESTED_FLOATS = """
+import polars as pl
+
+from plexure import node
+
+@node()
+def frame() -> pl.DataFrame:
+    array = pl.Series([[1.0, 2.0]], dtype=pl.Array(pl.Float64, 2))
+    return pl.DataFrame(
+        {"list": [[0.1234567, float("nan"), None]], "array": array}
+    )
+"""
+
+
+def test_the_text_of_cells_of_lists_and_arrays_of_floats(start):
+    pytest.importorskip("polars")
+    worker, _ = start(NESTED_FLOATS)
+    columns = run(worker, 0, 1)["table"]["columns"]
+    # What the UI reads the float format applies to by.
+    assert [c["dtype"] for c in columns] == [
+        "List(Float64)",
+        "Array(Float64, shape=(2,))",
+    ]
+    query = {"run": 1, "sort": None, "offset": 0, "limit": 10}
+    send(worker, op="page", id=7, query=query)
+    assert receive(worker)["rows"] == {"Ok": [["[0.1234567, nan, None]", "[1.0, 2.0]"]]}
