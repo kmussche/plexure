@@ -132,6 +132,10 @@ def animation(speed: float = 1.0) -> Figure:
     paused = []
 
     def toggle(_):
+        toolbar = figure.canvas.toolbar
+        # Not while panning or zooming.
+        if toolbar and toolbar.mode:
+            return
         paused[:] = [] if paused else [True]
         if paused:
             running.pause()

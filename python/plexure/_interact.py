@@ -153,8 +153,16 @@ class Interaction:
                     if event["kind"] == "tick"
                     else _setter.handling(calls)
                 )
+                # A GUI draws what was asked for before time passes: blitting
+                # would take the old picture as the background of a new view.
+                if canvas.wanted and event["kind"] == "tick":
+                    attempt(self.draw)
+                before = set(_backend.running(figure))
                 with user:
                     attempt(self.event, event)
+                resumed = set(_backend.running(figure)) - before
+                if resumed:
+                    attempt(self.restart_blitting, resumed)
                 # Zooming and hit testing need the limits and layout as drawn.
                 if canvas.wanted and event["kind"] in ("home", "back", "forward"):
                     attempt(self.draw)
@@ -265,6 +273,21 @@ class Interaction:
                     adjustable = "box" if all(shared) else "datalim"
                 axes.set_aspect("equal", adjustable=adjustable)
         return undo
+
+    def restart_blitting(self, timers: set) -> None:
+        """Has the blitted animations driven by ``timers``, just resumed, take
+        their background again: paused, their artists are drawn as ordinary ones,
+        and a background taken from such a picture shows them a second time."""
+        callbacks = self.figure._canvas_callbacks.callbacks
+        for reference in list(callbacks.get("resize_event", {}).values()):
+            # Only animations which blit listen to the size of the figure.
+            animation: Any = getattr(reference(), "__self__", None)
+            if getattr(animation, "event_source", None) not in timers:
+                continue
+            # Draws all but the animated artists.
+            self.draw()
+            animation._blit_cache.clear()
+            animation._blit_draw(animation._drawn_artists)
 
     def draw(self, relayout: bool = False) -> None:
         """Draws the figure. The layout is made for the size of the figure, at the

@@ -3140,6 +3140,64 @@ def _layout_is_chosen_for_one_request_only():
     )
 
 
+def _a_resumed_animation_leaves_no_ghost():
+    import numpy as np
+    from matplotlib.animation import FuncAnimation
+    from matplotlib.figure import Figure
+
+    from plexure import _backend
+
+    figure = Figure()
+    _backend.FigureCanvas(figure)
+    axes = figure.subplots()
+    (line,) = axes.plot([0, 1], [30, 30], color="red", linewidth=4)
+    axes.set_ylim(0, 100)
+
+    def step(i):
+        line.set_ydata([30 + 4 * (i % 10)] * 2)
+        return (line,)
+
+    running = FuncAnimation(figure, step, interval=1, blit=True, cache_frame_data=False)
+    paused = []
+
+    def toggle(_):
+        paused[:] = [] if paused else [True]
+        (running.pause if paused else running.resume)()
+
+    figure.canvas.mpl_connect("key_press_event", toggle)
+
+    def lines(data):
+        """How many red lines cross the middle of the frame."""
+        column = np.frombuffer(data, np.uint8).reshape(300, 800, 4)[:, 400]
+        red = (column[:, 0] > 200) & (column[:, 1] < 80)
+        return int(np.count_nonzero(red[1:] & ~red[:-1]))
+
+    def ticks():
+        for _ in range(3):
+            time.sleep(0.005)
+            _, data = interact_directly(figure, events=[{"kind": "tick"}])
+            assert lines(data) == 1
+
+    key = {"kind": "key", "key": "p", "down": True, "x": 400, "y": 150}
+    interact_directly(figure)
+    ticks()
+    interact_directly(figure, events=[key])
+    zoom = [{"kind": "zoom"}, *drag((150, 90), (650, 240)), {"kind": "zoom"}]
+    interact_directly(figure, events=zoom)
+    assert axes.get_ylim() != (0, 100)
+    # Resumed, the line is shown once, also before time has passed.
+    _, data = interact_directly(figure, events=[key])
+    assert lines(data) == 1
+    ticks()
+    # Also zooming while it runs, with a tick in the same request.
+    interact_directly(figure, events=[{**key, "down": False}])
+    view = axes.get_ylim()
+    time.sleep(0.005)
+    interact_directly(figure, events=[scroll(400, 150, -1), {"kind": "tick"}])
+    assert axes.get_ylim() != view
+    ticks()
+
+
 def _in_child(check):
     """Runs ``check`` (a function of this module) in a Python process of its own, as
     ``_layouts`` does: importing matplotlib in the process of the tests crashed the
@@ -3171,6 +3229,11 @@ def test_equal_scales_stay_when_zooming_with_filled_area():
 def test_layout_of_interactive_plots_is_chosen_for_one_request_only():
     require("matplotlib")
     _in_child("_layout_is_chosen_for_one_request_only")
+
+
+def test_an_animation_resumed_after_zooming_leaves_no_ghost():
+    require("matplotlib")
+    _in_child("_a_resumed_animation_leaves_no_ghost")
 
 
 PARAMETERS = """

@@ -22,3 +22,8 @@ one line.
 
 ## Docs
 None.
+
+## Done
+As planned, and one thing more: a release which zooms and a tick in one request left
+the old view behind a running animation, so a drawing asked for now happens before a
+tick.
