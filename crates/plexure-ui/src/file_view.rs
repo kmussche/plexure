@@ -35,6 +35,9 @@ pub(crate) struct FileBrowser {
     request: u64,
     /// Which directories were opened or closed.
     pub dirs_open: BTreeMap<String, bool>,
+    /// Which directories are closed in the list of modules, apart from those of
+    /// the tree.
+    pub modules_closed: BTreeSet<String>,
     /// The directories asked for, by path; `None` while there is no answer.
     dirs: HashMap<String, Option<Result<Vec<Entry>, String>>>,
     /// The docstrings known, by path; `None` for files without one.
@@ -82,11 +85,16 @@ impl FileBrowser {
     }
 
     /// Forgets what was listed, for another root with these directories opened or
-    /// closed.
-    pub(crate) fn reset(&mut self, dirs_open: BTreeMap<String, bool>) {
+    /// closed in the tree and closed in the list of modules.
+    pub(crate) fn reset(
+        &mut self,
+        dirs_open: BTreeMap<String, bool>,
+        modules_closed: BTreeSet<String>,
+    ) {
         self.refresh();
         self.filter.clear();
         self.dirs_open = dirs_open;
+        self.modules_closed = modules_closed;
     }
 
     pub(crate) fn rows(&self) -> &[(String, Rect)] {
@@ -349,11 +357,8 @@ fn directory(
                 browser.dirs_open.get(&child).copied().unwrap_or_else(|| {
                     current.is_some_and(|c| c.starts_with(&format!("{child}/")))
                 });
-            // The name of a folder starts where those of the files do: after the slot of
-            // their button and the padding inside it. Their contents are indented as well.
-            let indent = slot_width(ui) + ui.spacing().button_padding.x;
             let header = ui.scope(|ui| {
-                ui.spacing_mut().indent = indent;
+                ui.spacing_mut().indent = folder_indent(ui);
                 CollapsingHeader::new(format!("{}/", entry.name))
                     .id_salt(("files", &child))
                     .default_open(default_open)
@@ -375,6 +380,12 @@ fn directory(
             file_row(browser, ui, child, name, current, sessions, actions);
         }
     }
+}
+
+/// The name of a folder starts where those of the files do: after the slot of their
+/// button and the padding inside it. Its contents are indented as much.
+fn folder_indent(ui: &Ui) -> f32 {
+    slot_width(ui) + ui.spacing().button_padding.x
 }
 
 /// The field to filter by; whether Enter was pressed in it.
@@ -501,8 +512,9 @@ fn file_list(
     }
 }
 
-/// The files without a filter, under a heading per directory: the directories sorted by
-/// path (the root's own files first, under none), the files by name in each.
+/// The files without a filter, under a heading per directory which closes and opens
+/// it: the directories sorted by path (the root's own files first, under none), the
+/// files by name in each.
 fn by_directory(
     browser: &mut FileBrowser,
     ui: &mut Ui,
@@ -516,29 +528,48 @@ fn by_directory(
         let dir = found.path.rfind('/').map_or("", |i| &found.path[..i]);
         groups.entry(dir).or_default().push(found.path);
     }
-    for (i, (dir, mut files)) in groups.into_iter().enumerate() {
+    for (dir, mut files) in groups {
         files.sort_unstable();
-        if !dir.is_empty() {
-            if i > 0 {
-                ui.add_space(ui.spacing().item_spacing.y * 2.0);
+        let mut contents = |browser: &mut FileBrowser, ui: &mut Ui| {
+            for &path in &files {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                file_row(
+                    browser,
+                    ui,
+                    path.to_owned(),
+                    name.into(),
+                    current,
+                    sessions,
+                    actions,
+                );
             }
-            let heading = format!("{dir}/");
-            let response = ui.add(egui::Label::new(RichText::new(&heading).strong()).extend());
-            browser.rows.push((heading, response.rect));
+        };
+        if dir.is_empty() {
+            contents(browser, ui);
+            continue;
         }
-        for path in files {
-            let name = path.rsplit('/').next().unwrap_or(path);
-            let text = name.into();
-            file_row(
-                browser,
-                ui,
-                path.to_owned(),
-                text,
-                current,
-                sessions,
-                actions,
-            );
+        let heading = format!("{dir}/");
+        let open = !browser.modules_closed.contains(dir);
+        // Its row comes before those of its files, which are drawn inside.
+        let row = browser.rows.len();
+        let header = ui.scope(|ui| {
+            ui.spacing_mut().indent = folder_indent(ui);
+            CollapsingHeader::new(RichText::new(&heading).strong())
+                .id_salt(("modules", dir))
+                // Kept here, not by egui, which would share it between roots.
+                .open(Some(open))
+                .show(ui, |ui| contents(browser, ui))
+        });
+        let response = header.inner.header_response;
+        if response.clicked() {
+            if open {
+                browser.modules_closed.insert(dir.to_owned());
+            } else {
+                browser.modules_closed.remove(dir);
+            }
+            ui.ctx().request_repaint();
         }
+        browser.rows.insert(row, (heading, response.rect));
     }
 }
 

@@ -26,10 +26,11 @@ file. Hovering a file, in the tree or a list, shows its module docstring if it h
 "Files" and "Modules" at its top choose what it shows: the tree, or the **modules**, the
 Python files below the root which define nodes, for projects where those are few among
 many. Modules are grouped by directory: the root's own files first, then a heading per
-directory, sorted by path, and the files below it sorted by name. The headings are not a
-tree and do not close: to find a file, filter; to list fewer, change the root.
-Files are chosen, marked and shut down as in the tree; files with a session below the
-root are listed even if they define no nodes.
+directory, sorted by path, and the files below it sorted by name. The headings are a flat
+list, not a tree. Clicking a heading closes its directory, and opens it again; all are
+open at first, and which are closed is kept per root, apart from the directories of the
+tree. Files are chosen, marked and shut down as in the tree; files with a session below
+the root are listed even if they define no nodes.
 
 - A file defines nodes if it imports `plexure` or `node` from it, under any name, and
   uses that as a decorator (`@plexure.node()`, `@px.node`, `@node()`). Files are read, not

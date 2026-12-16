@@ -17,3 +17,6 @@ A UI test: close, restart, still closed.
 
 ## Docs
 Spec "Choosing files", which now says the headings do not close.
+
+## Done
+As planned.

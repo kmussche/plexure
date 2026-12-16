@@ -119,6 +119,8 @@ struct Root {
     browser_modules: bool,
     /// Which directories of the file browser were opened or closed.
     dirs: BTreeMap<String, bool>,
+    /// Which directories are closed in the list of files with nodes.
+    closed_modules: BTreeSet<String>,
     /// Whether the file browser was last on the right, and its share of the width.
     browser_place: Option<(bool, f32)>,
 }
@@ -264,6 +266,7 @@ impl PlexureApp {
         if let Some(root) = self.stored_root() {
             self.files.open = root.browser_open;
             self.files.dirs_open = root.dirs;
+            self.files.modules_closed = root.closed_modules;
             self.files.modules = root.browser_modules;
             if let Some((right, width)) = root.browser_place {
                 self.docking.files_right = right;
@@ -294,7 +297,7 @@ impl PlexureApp {
     pub(crate) fn load_root(&mut self) {
         let stored = self.stored_root().unwrap_or_default();
         self.files.modules = stored.browser_modules;
-        self.files.reset(stored.dirs);
+        self.files.reset(stored.dirs, stored.closed_modules);
     }
 
     /// What a new session is to restore.
@@ -395,6 +398,7 @@ impl PlexureApp {
                 browser_open: self.files.open,
                 browser_modules: self.files.modules,
                 dirs: self.files.dirs_open.clone(),
+                closed_modules: self.files.modules_closed.clone(),
                 browser_place: Some((self.docking.files_right, self.docking.files_width)),
             };
             entries.push((key, serde_json::to_string(&root)));

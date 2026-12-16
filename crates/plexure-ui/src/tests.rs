@@ -3219,7 +3219,7 @@ fn only_the_files_with_nodes_can_be_listed() {
 }
 
 #[test]
-fn modules_are_grouped_by_directory_under_plain_headings() {
+fn modules_are_grouped_by_directory_under_headings_which_fold() {
     let memory = Memory::default();
     let (mock, _) = browsing();
     mock.update(|s| {
@@ -3237,10 +3237,26 @@ fn modules_are_grouped_by_directory_under_plain_headings() {
     };
     let all = ["top.py", "sub/", "sub/a.py", "sub/inner.py"];
     assert_eq!(shown(&harness), all);
-    // A heading is not a button: nothing closes.
+    // A heading closes its directory, which is kept, apart from the tree's.
+    harness.get_by_label("sub/").click();
+    steps(&mut harness);
+    assert_eq!(shown(&harness), ["top.py", "sub/"]);
+    drop(harness);
+    let mut harness = started(&mock, &memory);
+    steps(&mut harness);
+    assert_eq!(shown(&harness), ["top.py", "sub/"]);
+    harness.get_by_label("Files").click();
+    steps(&mut harness);
+    assert!(!has(&harness, "open sub/inner.py"));
+    harness.get_by_label("Modules").click();
+    steps(&mut harness);
+    assert_eq!(shown(&harness), ["top.py", "sub/"]);
     harness.get_by_label("sub/").click();
     steps(&mut harness);
     assert_eq!(shown(&harness), all);
+    // Closed, a filter still finds what is in it.
+    harness.get_by_label("sub/").click();
+    steps(&mut harness);
 
     // With a filter the list is flat and ranked, without headings.
     harness.get_by_label("Filter files").focus();
