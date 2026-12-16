@@ -196,7 +196,7 @@ struct Request {
     tab: Tab,
     /// The image is a plot.
     figure: bool,
-    /// The parameter values it fixes when it opens, such as those of the tab of
+    /// The pin it opens with, such as that of the tab of
     /// the value it is inside of.
     fixed: Option<tab_values::Fixed>,
 }
@@ -260,7 +260,7 @@ pub struct PlexureApp {
     /// belongs to; an edge has no identity across graphs.
     pinned_edge: Option<(u64, plexure_core::Edge)>,
     /// What is being typed into the fields of parameters, by where it goes.
-    drafts: HashMap<(tab_values::Dest, ParamKey), live_view::Draft>,
+    drafts: HashMap<ParamKey, live_view::Draft>,
     /// The values parameters had before the user took them away again.
     remembered: HashMap<parameter_state::Remembered, String>,
     /// Whether the output table leaves out the nodes defining parameters.
@@ -375,6 +375,12 @@ pub struct PlexureApp {
     scopes: scopes::Scopes,
     /// The tab "Duplicate tab" was chosen for, while drawing.
     duplicating: Option<Tab>,
+    /// Tabs to close because another one shows the same in the same place, with
+    /// that one.
+    merging: Vec<(Tab, Tab)>,
+    /// What this UI calls itself to the session, the same across restarts (see
+    /// [`UiAction::UseScopes`]).
+    ui_id: String,
     /// A tab which a tab asked to bring to the front, done once they are drawn.
     focusing: Option<Tab>,
     /// The latest snapshot awaits being told what to restore.
@@ -457,6 +463,8 @@ impl Default for PlexureApp {
             contexts: tab_values::Contexts::default(),
             scopes: scopes::Scopes::default(),
             duplicating: None,
+            merging: Vec::new(),
+            ui_id: persist::new_ui_id(),
             focusing: None,
             restore_due: false,
             persistence: Persistence::default(),
@@ -595,8 +603,6 @@ impl PlexureApp {
         // The session has the contexts of the file and graph as it has them.
         if new_graph {
             self.contexts.resync(&self.snapshot);
-        } else {
-            self.adopt_context_values();
         }
         if new_graph {
             self.confirm_clear = None;
@@ -1058,7 +1064,7 @@ impl PlexureApp {
             return;
         }
         let context = self.panel_address();
-        self.drafts.remove(&(tab_values::Dest::Root, key));
+        self.drafts.remove(&key);
         // Shown right away, like a value which is set.
         let scope = self.selected_scope().map(|s| s.id);
         if let Some(scope) = self.snapshot.scopes.iter_mut().find(|s| Some(s.id) == scope) {
@@ -1287,6 +1293,7 @@ impl PlexureApp {
             ui.separator();
         }
         self.show_awaited_scope(ui.ctx().input(|i| i.time));
+        self.pin_to_made_scopes(ui.ctx().input(|i| i.time));
         self.sync_dock();
         self.forget_shown();
         self.share_overlays(ui);
@@ -1294,8 +1301,9 @@ impl PlexureApp {
         self.tell_demand(ui.ctx());
         self.docs.shown = false;
         dock::show(self, ui);
+        self.merge_tabs(ui.ctx());
         if let Some(tab) = self.duplicating.take() {
-            self.duplicate(&tab);
+            self.duplicate(ui.ctx(), &tab);
         }
         self.handle_requests(ui.ctx());
         session_settings::show(self, ui.ctx());
@@ -1417,7 +1425,7 @@ impl PlexureApp {
 
     /// The nodes whose results are in a tab in front which the root shows:
     /// the active tab of its dock node, in the window or beside it. A tab
-    /// which has values of its own is shown from a context of its own.
+    /// with a context is shown from that.
     fn in_front(&self) -> BTreeSet<String> {
         let graph = &self.snapshot.graph;
         let front = |tab: Tab, node: Option<&str>, fixed: &tab_values::Fixed| {

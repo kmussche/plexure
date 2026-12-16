@@ -46,7 +46,7 @@ pub(crate) struct TableView {
     pending: Option<(PageQuery, TableInfo)>,
     #[serde(skip)]
     shown: Option<ShownTable>,
-    /// The parameter values the tab fixes.
+    /// The scope the tab is pinned to, and its title.
     pub fixed: Fixed,
 }
 

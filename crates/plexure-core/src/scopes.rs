@@ -24,6 +24,11 @@
 //! nobody has in view, until a scope named [`DEFAULT_SCOPE`] is ensured
 //! again, e.g. by the command line, or the file is loaded again).
 //!
+//! A scope may be one Plexure **made** to pin a tab of a UI to values of its
+//! own ([`ScopeTree::make`]). The UIs say which of them their tabs use
+//! ([`ScopeTree::use_scopes`]); it goes once none does any more, unless it was
+//! renamed, has scopes below it or is used otherwise.
+//!
 //! A client of a session names a scope by the id of its context
 //! ([`ScopeTree::context`]), wherever it names a context.
 
@@ -50,6 +55,17 @@ pub const FIRST_SCOPE_CONTEXT: ContextId = 1 << 30;
 /// so that the root, which has no values, computes nothing.
 pub const NO_MAIN: ContextId = crate::FIRST_SESSION_CONTEXT - 1;
 
+/// What is kept of a scope Plexure made (see [`ScopeTree::make`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Made {
+    /// What the UI which asked for it called the request, by which it finds it.
+    pub request: String,
+    /// The UIs whose tabs use it, by the ids they give themselves. A UI which
+    /// quits stays among them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub holders: BTreeSet<String>,
+}
+
 /// A named set of values below its parent, or at the top.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
@@ -70,6 +86,9 @@ pub struct Scope {
     /// everything below it (see [`ScopeTree::debugged`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub debug: BTreeSet<String>,
+    /// Of a scope Plexure made which the user has not renamed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Made>,
 }
 
 impl Scope {
@@ -235,9 +254,74 @@ impl ScopeTree {
             parent,
             values: Vec::new(),
             debug: BTreeSet::new(),
+            made: None,
         };
         self.scopes.insert(id, scope);
         Ok(id)
+    }
+
+    /// Makes a scope below `parent` for a tab of the UI `ui`, named `pinned N`,
+    /// which sets `values` (of parameters of the graph of `engine`; no value
+    /// is not set). The UI finds it by `request` and holds it.
+    pub fn make(
+        &mut self,
+        engine: &Engine,
+        parent: ScopeId,
+        values: &[(ParamKey, Option<String>)],
+        ui: &str,
+        request: &str,
+    ) -> Result<ScopeId, String> {
+        let name = (1..)
+            .map(|n| format!("pinned {n}"))
+            .find(|name| self.child(Some(parent), name).is_none())
+            .expect("a free name");
+        let id = self.create(Some(parent), &name)?;
+        let keys = engine.graph().parameter_keys();
+        let scope = self.scopes.get_mut(&id).expect("just made");
+        let values = values.iter().filter(|(key, _)| keys.contains(key));
+        scope.values = values
+            .filter_map(|(key, text)| Some((engine.parameter_identity(*key), text.clone()?)))
+            .collect();
+        scope.made = Some(Made {
+            request: request.to_owned(),
+            holders: BTreeSet::from([ui.to_owned()]),
+        });
+        Ok(id)
+    }
+
+    /// Takes what the UI `ui` says of the scopes its tabs are pinned to: it
+    /// holds those `used` and those `released` no longer. A scope Plexure made
+    /// which is released and which no UI holds then goes, unless it has scopes
+    /// below it or `in_use` says so; and then likewise the one above it.
+    pub fn use_scopes(
+        &mut self,
+        ui: &str,
+        used: &BTreeSet<ScopeId>,
+        released: &BTreeSet<ScopeId>,
+        in_use: impl Fn(ScopeId) -> bool,
+    ) {
+        for (id, scope) in &mut self.scopes {
+            let Some(made) = &mut scope.made else {
+                continue;
+            };
+            if used.contains(id) {
+                made.holders.insert(ui.to_owned());
+            } else if released.contains(id) {
+                made.holders.remove(ui);
+            }
+        }
+        for &id in released.difference(used) {
+            let mut at = Some(id);
+            while let Some(scope) = at.and_then(|id| self.scopes.get(&id)) {
+                let unheld = scope.made.as_ref().is_some_and(|m| m.holders.is_empty());
+                let (id, parent) = (scope.id, scope.parent);
+                if !unheld || !self.children(Some(id)).is_empty() || in_use(id) {
+                    break;
+                }
+                self.delete(id, &[]).expect("there, and used by no job");
+                at = parent;
+            }
+        }
     }
 
     /// Gives scope `id` another name.
@@ -245,7 +329,10 @@ impl ScopeTree {
         let name = checked_name(name)?;
         let parent = self.found(id)?.parent;
         self.check_free(parent, &name, Some(id))?;
-        self.scopes.get_mut(&id).expect("the scope").name = name;
+        let scope = self.scopes.get_mut(&id).expect("the scope");
+        scope.name = name;
+        // The user's from now on.
+        scope.made = None;
         Ok(())
     }
 
@@ -513,6 +600,7 @@ impl ScopeTree {
                 parent: scope.parent,
                 path: self.path(scope.id).unwrap_or_default(),
                 main: main == Some(scope.id),
+                made: scope.made.as_ref().map(|m| m.request.clone()),
                 values: values.map(|(&key, text)| (key, text.clone())).collect(),
                 params: engine.params_in(context).unwrap_or_default(),
                 nodes: engine.node_states_in(context).unwrap_or_default(),
@@ -750,6 +838,35 @@ mod tests {
         tree.unset_value(tuning, &method).unwrap();
         assert_eq!(tree.lookup(tuning, &method), Some((default, &"fft".to_owned())));
         assert!(tree.set_value(99, method, "svd".into()).is_err());
+    }
+
+    #[test]
+    fn made_scopes_go_once_no_ui_holds_them() {
+        let (mut tree, default, _, _) = tree();
+        let engine = Engine::default();
+        let outer = tree.make(&engine, default, &[], "a", "a/1").unwrap();
+        let inner = tree.make(&engine, outer, &[], "a", "a/2").unwrap();
+        assert_eq!(tree.path(inner).unwrap(), "Default/pinned 1/pinned 1");
+        let no = |_| false;
+        let set = |ids: &[ScopeId]| ids.iter().copied().collect::<BTreeSet<_>>();
+        let none = BTreeSet::new();
+        // Another UI holds it too.
+        tree.use_scopes("b", &set(&[inner]), &none, no);
+        tree.use_scopes("a", &none, &set(&[outer, inner]), no);
+        // Kept: one is held, the other has a scope below it.
+        assert!(tree.get(outer).is_some() && tree.get(inner).is_some());
+        // Kept while used, such as by a job.
+        tree.use_scopes("b", &none, &set(&[inner]), |_| true);
+        assert!(tree.get(inner).is_some());
+        // Then both go.
+        tree.use_scopes("b", &none, &set(&[inner]), no);
+        assert!(tree.get(inner).is_none() && tree.get(outer).is_none());
+
+        // A renamed one stays.
+        let kept = tree.make(&engine, default, &[], "a", "a/3").unwrap();
+        tree.rename(kept, "mine").unwrap();
+        tree.use_scopes("a", &none, &set(&[kept]), no);
+        assert!(tree.get(kept).is_some());
     }
 
     #[test]

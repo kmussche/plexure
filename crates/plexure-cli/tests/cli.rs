@@ -1134,6 +1134,68 @@ fn scopes_are_kept_with_the_file_and_values_come_back_with_them() {
 }
 
 #[test]
+fn scopes_made_for_tabs_stay_while_a_ui_uses_them() {
+    use std::collections::BTreeSet;
+    // A job needs a node which keeps its results.
+    let cached = MATHS.replacen("@node()\ndef double(", "@node(cache=True)\ndef double(", 1);
+    assert_ne!(cached, MATHS);
+    let path = script(&cached);
+    let database = path.with_file_name("results.sqlite3");
+    let new_session = || {
+        let session = Session::new(source(path.clone()).with_database(Some(database.clone())));
+        session.wait_loaded();
+        session
+    };
+    let session = new_session();
+    let paths = |session: &Session| -> Vec<String> {
+        let snapshot = session.snapshot();
+        snapshot.scopes.iter().map(|s| s.path.clone()).collect()
+    };
+    let version = session.snapshot().graph_version;
+    let default = scope(&session.snapshot(), "Default").id;
+    let x = key(&session.snapshot(), "double.x");
+    let values = [(x, Some("5".into()))];
+    session
+        .make_scope(version, default, &values, "one", "one/1")
+        .unwrap();
+    session
+        .make_scope(version, default, &values, "one", "one/2")
+        .unwrap();
+    let snapshot = session.snapshot();
+    let first = scope(&snapshot, "Default/pinned 1");
+    assert_eq!(first.made.as_deref(), Some("one/1"));
+    assert_eq!(first.values, values);
+    let (first, second) = (first.id, scope(&snapshot, "Default/pinned 2").id);
+
+    // Another UI uses the first too.
+    let ids = |ids: &[u32]| ids.iter().copied().collect::<BTreeSet<_>>();
+    let none = BTreeSet::new();
+    session.use_scopes(version, "two", &ids(&[first]), &none);
+    drop(session);
+
+    // Kept with the file, with who uses them: nothing releases by quitting.
+    let session = new_session();
+    let version = session.snapshot().graph_version;
+    session.use_scopes(version, "one", &none, &ids(&[first]));
+    assert_eq!(
+        paths(&session),
+        ["Default", "Default/pinned 1", "Default/pinned 2"]
+    );
+    // A job keeps a scope.
+    let job = plexure_core::Job {
+        targets: vec!["double".into()],
+        automatic: true,
+        scope: Some(second),
+        ..Default::default()
+    };
+    session.save_job(job).unwrap();
+    session.use_scopes(version, "one", &none, &ids(&[second]));
+    assert!(paths(&session).contains(&"Default/pinned 2".to_owned()));
+    session.use_scopes(version, "two", &none, &ids(&[first]));
+    assert_eq!(paths(&session), ["Default", "Default/pinned 2"]);
+}
+
+#[test]
 fn what_is_in_view_in_a_scope_is_computed_there_and_the_command_line_names_scopes() {
     let session = session(&script(MATHS));
     set(&session, "double.x", "5");

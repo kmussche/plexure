@@ -161,6 +161,27 @@ pub enum UiAction {
         parent: Option<ScopeId>,
         name: String,
     },
+    /// Makes a scope below the scope `parent` with a name of the session's
+    /// choice which sets `values`, for a tab of the UI `ui` to be pinned to:
+    /// snapshots have it with `request` in [`crate::ScopeSnapshot::made`]. It
+    /// goes once no UI uses it (see [`UiAction::UseScopes`]).
+    MakeScope {
+        parent: ScopeId,
+        values: Vec<(ParamKey, Option<String>)>,
+        /// What the UI calls itself, the same across restarts.
+        ui: String,
+        request: String,
+    },
+    /// Says which scopes the tabs of the UI `ui` are pinned to: those `used`,
+    /// and those `released` since it last said, because a tab was closed or
+    /// moved (not because the UI quit). A scope the session made which no UI
+    /// holds any more is deleted, unless it was renamed, has scopes below it,
+    /// is used by a job or a UI still shows something of it.
+    UseScopes {
+        ui: String,
+        used: BTreeSet<ScopeId>,
+        released: BTreeSet<ScopeId>,
+    },
     /// Gives a scope another name, unless a sibling has it.
     RenameScope {
         id: ScopeId,
@@ -284,6 +305,8 @@ impl UiAction {
                 | Self::Recompute { .. }
                 | Self::ClearResults { .. }
                 | Self::Resume { .. }
+                | Self::MakeScope { .. }
+                | Self::UseScopes { .. }
         )
     }
 
@@ -296,6 +319,8 @@ impl UiAction {
             | Self::DropContext { .. }
             | Self::UnsetParameter { .. }
             | Self::CreateScope { .. }
+            | Self::MakeScope { .. }
+            | Self::UseScopes { .. }
             | Self::RenameScope { .. }
             | Self::MoveScope { .. }
             | Self::DeleteScope { .. }

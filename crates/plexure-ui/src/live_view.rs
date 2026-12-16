@@ -8,7 +8,6 @@ use crate::icons;
 use crate::row_items::RowItem;
 use crate::scopes::Source;
 use crate::spinner::spinner;
-use crate::tab_values::Dest;
 use crate::value_view::{NotThere, Target};
 use crate::{Highlight, PlexureApp, Relation, Request, Selection, file_picker, pick_list};
 use egui::containers::menu::{MenuButton, MenuConfig};
@@ -292,7 +291,7 @@ fn reset_button(app: &mut PlexureApp, ui: &mut Ui) {
         }
         None => {
             for (key, default) in changed {
-                app.enter(&ctx, &Dest::Root, key, Some(default));
+                app.enter(&ctx, key, Some(default));
             }
         }
     }
@@ -491,7 +490,7 @@ fn scoped_editor(
     let source = (app.selected_scope()).map_or(Source::Default, |s| app.source_of(s, param.key));
     ui.horizontal(|ui| {
         let inherited = app.inherited_in_scope(param);
-        let rect = editor(app, ui, &Dest::Root, param, label, &inherited, available);
+        let rect = editor(app, ui, param, label, &inherited, available);
         if let Some(rect) = rect {
             app.input_rects.push((label.to_owned(), rect));
         }
@@ -517,7 +516,6 @@ fn scoped_editor(
 pub(crate) fn editor(
     app: &mut PlexureApp,
     ui: &mut Ui,
-    dest: &Dest,
     param: &Param,
     name: &str,
     inherited: &Inherited,
@@ -542,14 +540,13 @@ pub(crate) fn editor(
         Some(Supported::Choices(choices)) => {
             let rect = ui.horizontal(|ui| {
                 let list = List {
-                    dest,
                     key,
                     name,
                     choices: &choices,
                     search: limits.enable_search,
                 };
                 let rect = choice_input(app, ui, &list, state, inherited, available);
-                default_button(app, ui, dest, param, name, inherited, available);
+                default_button(app, ui, param, name, inherited, available);
                 invalid(ui, state);
                 rect
             });
@@ -561,7 +558,6 @@ pub(crate) fn editor(
                 multiple: false,
             };
             let list = List {
-                dest,
                 key,
                 name,
                 choices: &choices,
@@ -569,14 +565,13 @@ pub(crate) fn editor(
             };
             let rect = ui.horizontal(|ui| {
                 let rect = choice_input(app, ui, &list, state, inherited, available);
-                default_button(app, ui, dest, param, name, inherited, available);
+                default_button(app, ui, param, name, inherited, available);
                 rect
             });
             Some(rect.inner)
         }
         Some(Supported::Value(ty)) => {
             let field = Field {
-                dest,
                 key,
                 name,
                 ty,
@@ -591,13 +586,13 @@ pub(crate) fn editor(
                     rect = text_input(app, ui, &field, state, &limits, &param.recent);
                 });
                 if inherited.parent {
-                    let button = state_button(app, ui, dest, param, name, inherited, available);
+                    let button = state_button(app, ui, param, name, inherited, available);
                     // For browser tests, which set the parameter before they type.
-                    if matches!(dest, Dest::Root) && !inherited.set {
+                    if !inherited.set {
                         app.input_rects.push((format!("set {name}"), button.rect));
                     }
                 }
-                default_button(app, ui, dest, param, name, inherited, available);
+                default_button(app, ui, param, name, inherited, available);
                 invalid(ui, state);
             });
             Some(rect)
@@ -616,7 +611,6 @@ fn invalid(ui: &mut Ui, state: &ParamState) {
 /// A text field of a parameter: where it writes, which, how its widgets are
 /// called and its type.
 struct Field<'a> {
-    dest: &'a Dest,
     key: ParamKey,
     name: &'a str,
     ty: ValueType,
@@ -640,7 +634,6 @@ impl From<Kind<'_>> for Supported {
 /// A list to choose from: where it writes, which parameter, how its widgets are
 /// called, what there is and whether it can be searched.
 struct List<'a> {
-    dest: &'a Dest,
     key: ParamKey,
     name: &'a str,
     choices: &'a Choices,
@@ -658,7 +651,6 @@ fn choice_input(
     available: bool,
 ) -> Rect {
     let &List {
-        dest,
         key,
         name: label,
         choices,
@@ -682,7 +674,7 @@ fn choice_input(
     };
     let mut entries = Vec::new();
     let mut searching = app.list_search.take();
-    let mut combo = egui::ComboBox::from_id_salt(("parameter-choice", key, dest))
+    let mut combo = egui::ComboBox::from_id_salt(("parameter-choice", key))
         .width(120.0)
         .truncate()
         .close_behavior(close)
@@ -795,9 +787,9 @@ fn choice_input(
     if let Some(value) = picked
         && (value != state.text || !set)
     {
-        app.enter(ui.ctx(), dest, key, value);
+        app.enter(ui.ctx(), key, value);
     } else if inherit && set {
-        app.inherit(ui.ctx(), dest, key);
+        app.unset_parameter(ui.ctx(), key);
     }
     combo.response.rect
 }
@@ -852,12 +844,11 @@ fn text_input(
     recent: &[String],
 ) -> Rect {
     let &Field {
-        dest,
         key,
         name: label,
         ty,
     } = field;
-    let draft_key = (dest.clone(), key);
+    let draft_key = key;
     let mut rect = Rect::ZERO;
     ui.horizontal(|ui| {
         let draft = app.drafts.get(&draft_key);
@@ -871,7 +862,7 @@ fn text_input(
             Some(_) => "empty string",
         };
         let error_color = ui.visuals().error_fg_color;
-        let id = field_id(dest, key);
+        let id = field_id(key);
         let stepping = limits.step.is_some();
         // Taken before the field, which would move the cursor.
         let mut step = None;
@@ -919,13 +910,13 @@ fn text_input(
             if !escape && (edited || empty_string) {
                 let value = (ty.takes_empty() || !text.trim().is_empty()).then_some(text);
                 current.clone_from(&value);
-                app.enter(ui.ctx(), dest, key, value);
+                app.enter(ui.ctx(), key, value);
             }
         } else if response.has_focus() {
             if edited {
                 current = Some(text.clone());
             }
-            app.drafts.insert(draft_key.clone(), Draft { text, edited });
+            app.drafts.insert(draft_key, Draft { text, edited });
         } else {
             app.drafts.remove(&draft_key);
         }
@@ -942,11 +933,11 @@ fn text_input(
                     text: next.clone(),
                     edited: false,
                 };
-                app.drafts.insert(draft_key.clone(), draft);
+                app.drafts.insert(draft_key, draft);
             } else {
                 app.drafts.remove(&draft_key);
             }
-            app.enter(ui.ctx(), dest, key, Some(next));
+            app.enter(ui.ctx(), key, Some(next));
         }
 
         if limits.keep_recent.is_some() {
@@ -961,7 +952,6 @@ fn text_input(
             if browse.on_hover_text("Pick a file or folder").clicked() {
                 app.drafts.remove(&draft_key);
                 app.file_picker = Some(file_picker::FilePicker::for_parameter(
-                    dest.clone(),
                     key,
                     app.snapshot.graph_version,
                     label,
@@ -986,7 +976,6 @@ fn recent_button(
     search: bool,
 ) {
     let &Field {
-        dest,
         key,
         name: label,
         ..
@@ -1057,8 +1046,8 @@ fn recent_button(
         .on_hover_text("Recently used values")
         .on_disabled_hover_text("No values were used yet");
     if let Some(value) = picked {
-        app.drafts.remove(&(dest.clone(), key));
-        app.enter(ui.ctx(), dest, key, Some(value));
+        app.drafts.remove(&key);
+        app.enter(ui.ctx(), key, Some(value));
     }
     if let Some(value) = forgotten
         && let Some(backend) = &mut app.backend

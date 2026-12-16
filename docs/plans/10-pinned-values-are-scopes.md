@@ -26,3 +26,20 @@ Session tests with two clients; UI tests of pin, duplicate, close, restart.
 
 ## Docs
 Spec "Values per tab", "Scopes of the session"; guide.
+
+## Done
+As planned, with these details:
+- The scopes are named `pinned N`. Making one does not select it; a tab pinned to one has
+  an ✏ button in its bar which does, and shows the values the scope sets.
+- A UI says which scopes its tabs are pinned to and which it released
+  (`UiAction::UseScopes`), by an id it keeps in its stored state; the holders are kept with
+  the scopes. A scope is also kept while a UI which is there has a context below it (two
+  browser tabs share one stored state). A made scope above one which goes, goes too if
+  nothing else keeps it.
+- Renaming is what makes a made scope the user's; moving it does not.
+- "Duplicate tab" makes a scope too; of a tab on a made scope, beside it rather than below.
+- A tab's context sets nothing any more, and what is done in a pinned tab is done in its
+  scope (a selected row, so, reaches the other tabs of that scope). The tabs' editors of
+  values are gone, and with them `Dest`.
+- A tab which is unpinned, or pinned or moved to where one of the same thing is open
+  already, closes, and that one comes to the front.

@@ -578,7 +578,7 @@ impl Viewer<'_> {
 
     fn draw(&mut self, ui: &mut Ui, tab: &mut Tab) {
         let app = &mut *self.app;
-        // The values it fixes, where it can.
+        // Its pin and what acts on its node.
         tab_values::bar(app, ui, tab);
         match tab {
             Tab::Graph => app.show_graph_tab(ui),
@@ -699,8 +699,8 @@ impl TabViewer for Viewer<'_> {
                 .into(),
             Tab::Logging => format!("{} Logging", icons::LOGGING).into(),
             Tab::Docs => "Documentation".into(),
-            // The icon of the button which opens it, the node and what the
-            // values it fixes add.
+            // The icon of the button which opens it, the node and its
+            // scope.
             Tab::Table(_) | Tab::Image(_) | Tab::Value(_) => tab_values::short_title(self.app, tab)
                 .unwrap_or_default()
                 .into(),

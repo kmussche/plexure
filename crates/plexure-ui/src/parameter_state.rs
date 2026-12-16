@@ -5,7 +5,6 @@
 
 use crate::PlexureApp;
 use crate::icons;
-use crate::tab_values::{Dest, identity};
 use egui::{Context, Response, Ui};
 use plexure_core::{Param, ParamKey, ScopeId};
 
@@ -44,9 +43,8 @@ impl Inherited {
     }
 }
 
-/// Which value a control had, by where it writes to (and for the scope the inputs
-/// show, which) and the parameter.
-pub(crate) type Remembered = (Dest, Option<ScopeId>, ParamKey);
+/// Which value a control had: of which scope and parameter.
+pub(crate) type Remembered = (Option<ScopeId>, ParamKey);
 
 impl PlexureApp {
     /// What the scope the inputs show has of `param`, and would take from its
@@ -84,32 +82,22 @@ impl PlexureApp {
         plexure_core::default_text(graph, param.key, param.limits.as_ref())
     }
 
-    /// Has what `dest` writes to take a parameter from above again.
-    pub(crate) fn inherit(&mut self, ctx: &Context, dest: &Dest, key: ParamKey) {
-        let Dest::Tab(tab) = dest else {
-            return self.unset_parameter(ctx, key);
-        };
-        if self.offline {
-            return;
+    /// Gives a parameter a value in the scope the inputs show.
+    pub(crate) fn enter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>) {
+        // Nothing takes a value away.
+        if text.is_some() {
+            self.set_parameter(ctx, key, text);
         }
-        let identity = identity(&self.snapshot.graph, key);
-        self.drafts.remove(&(dest.clone(), key));
-        self.fix(tab, identity, None);
-        ctx.request_repaint();
     }
 
-    fn remembered_key(&self, dest: &Dest, key: ParamKey) -> Remembered {
-        let scope = match dest {
-            Dest::Root => self.selected_scope().map(|s| s.id),
-            Dest::Tab(_) => None,
-        };
-        (dest.clone(), scope, key)
+    fn remembered_key(&self, key: ParamKey) -> Remembered {
+        (self.selected_scope().map(|s| s.id), key)
     }
 }
 
 /// The id of the text field of a parameter.
-pub(crate) fn field_id(dest: &Dest, key: ParamKey) -> egui::Id {
-    egui::Id::unique(("parameter-input", key, dest))
+pub(crate) fn field_id(key: ParamKey) -> egui::Id {
+    egui::Id::unique(("parameter-input", key))
 }
 
 /// The button beside a field of a parameter with a parent to take it from,
@@ -118,7 +106,6 @@ pub(crate) fn field_id(dest: &Dest, key: ParamKey) -> egui::Id {
 pub(crate) fn state_button(
     app: &mut PlexureApp,
     ui: &mut Ui,
-    dest: &Dest,
     param: &Param,
     name: &str,
     inherited: &Inherited,
@@ -168,23 +155,23 @@ pub(crate) fn state_button(
     };
     let response = response.on_hover_text(hint);
 
-    let remembered = app.remembered_key(dest, key);
+    let remembered = app.remembered_key(key);
     // What was entered is there again when the user comes back to it.
     if inherit
         && inherited.set
         && let Some(text) = text
     {
-        app.remembered.insert(remembered.clone(), text.to_owned());
+        app.remembered.insert(remembered, text.to_owned());
     }
     if set && !inherited.set {
         // What was entered before, else what is in effect.
         let value = (app.remembered.get(&remembered).cloned()).or_else(|| text.map(str::to_owned));
         if value.is_none() {
-            ui.memory_mut(|m| m.request_focus(field_id(dest, key)));
+            ui.memory_mut(|m| m.request_focus(field_id(key)));
         }
-        app.enter(ui.ctx(), dest, key, value);
+        app.enter(ui.ctx(), key, value);
     } else if inherit && inherited.set {
-        app.inherit(ui.ctx(), dest, key);
+        app.unset_parameter(ui.ctx(), key);
     }
     response
 }
@@ -194,7 +181,6 @@ pub(crate) fn state_button(
 pub(crate) fn default_button(
     app: &mut PlexureApp,
     ui: &mut Ui,
-    dest: &Dest,
     param: &Param,
     name: &str,
     inherited: &Inherited,
@@ -225,7 +211,7 @@ pub(crate) fn default_button(
         .on_hover_text(format!("Reset to default: {shown}"))
         .clicked()
     {
-        app.drafts.remove(&(dest.clone(), param.key));
-        app.enter(ui.ctx(), dest, param.key, Some(default));
+        app.drafts.remove(&param.key);
+        app.enter(ui.ctx(), param.key, Some(default));
     }
 }

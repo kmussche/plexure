@@ -171,6 +171,12 @@ impl ClientContexts {
         Ok(engine_id)
     }
 
+    /// Whether a client has a context right below the engine's context
+    /// `engine_id`.
+    pub fn has_below(&self, engine_id: ContextId) -> bool {
+        self.made.values().any(|m| m.parent == engine_id)
+    }
+
     /// Moves the contexts clients made right below the engine's context
     /// `from` (a scope about to go) below `to`, with their values and what
     /// they have in view.

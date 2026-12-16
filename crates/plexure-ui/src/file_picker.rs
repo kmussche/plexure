@@ -12,7 +12,6 @@
 
 use crate::jobs_view::BaseOf;
 use crate::spinner::spinner;
-use crate::tab_values::Dest;
 use crate::{PlexureApp, pick_list};
 use egui::text::{CCursor, CCursorRange};
 use egui::{Context, Key, Modifiers, Ui};
@@ -60,7 +59,7 @@ pub(crate) enum Mode {
 #[derive(Clone, Debug)]
 pub(crate) enum Purpose {
     /// The value of a parameter: in the inputs or a tab.
-    Parameter { dest: Dest, key: ParamKey },
+    Parameter { key: ParamKey },
     /// The root of the session.
     Root,
     /// The base directory of an export, as the full path of the folder.
@@ -245,7 +244,6 @@ fn crumbs(path: &str, top: Option<&str>) -> Vec<(String, String)> {
 impl FilePicker {
     /// Picks the value of a parameter, starting in the folder of `value`.
     pub fn for_parameter(
-        dest: Dest,
         key: ParamKey,
         graph_version: u64,
         label: &str,
@@ -264,7 +262,7 @@ impl FilePicker {
             _ => folder_of(value),
         }
         .to_owned();
-        let purpose = Purpose::Parameter { dest, key };
+        let purpose = Purpose::Parameter { key };
         let mut picker = Self::starting(purpose, mode, format!("Pick {label}"), dir, limits);
         picker.graph_version = Some(graph_version);
         picker
@@ -920,9 +918,9 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
 /// Does what a pick was for.
 fn deliver(app: &mut PlexureApp, ctx: &Context, purpose: &Purpose, picked: Picked) {
     match purpose {
-        Purpose::Parameter { dest, key } => {
-            app.drafts.remove(&(dest.clone(), *key));
-            app.enter(ctx, dest, *key, Some(picked.path));
+        Purpose::Parameter { key } => {
+            app.drafts.remove(key);
+            app.enter(ctx, *key, Some(picked.path));
         }
         Purpose::Root => {
             if let Some(backend) = &mut app.backend {

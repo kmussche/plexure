@@ -126,7 +126,7 @@ pub struct ImageView {
     /// For a node which can be annotated.
     #[serde(skip)]
     annotator: Annotator,
-    /// The parameter values the tab fixes.
+    /// The scope the tab is pinned to, and its title.
     pub(crate) fixed: Fixed,
 }
 

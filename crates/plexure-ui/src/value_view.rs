@@ -13,7 +13,7 @@ use crate::live_view::{first_line, image_button, table_button, warning_symbol};
 use crate::persist::pairs;
 use crate::scopes::{ScopeId, instance_for, same_result};
 use crate::spinner::spinner;
-use crate::tab_values::{Fixed, FixedValues};
+use crate::tab_values::Fixed;
 use crate::{PlexureApp, Request, image_view, table_view, updating_overlay};
 use egui::collapsing_header::{CollapsingState, paint_default_icon};
 use egui::{Id, Rect, RichText, Ui};
@@ -170,7 +170,7 @@ pub(crate) struct ValueView {
     width: f32,
     #[serde(skip)]
     shown: Option<ShownValue>,
-    /// The parameter values the tab fixes.
+    /// The scope the tab is pinned to, and its title.
     pub fixed: Fixed,
 }
 
@@ -435,7 +435,6 @@ struct Tree<'a> {
     /// Of the tab, given to the tabs of what is inside: those of the same
     /// instance show the same values.
     instance: u32,
-    fixed: &'a FixedValues,
     /// The scope of the tab, likewise.
     scope: Option<ScopeId>,
     run: u64,
@@ -544,13 +543,11 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, tree_key: &TreeKey) {
         (Some((run, stale)), _) => {
             let area = ui.available_rect_before_wrap();
             let offline = !app.reaches(run);
-            let values = view.fixed.values.clone();
             let mut tree = Tree {
                 offline,
                 file: app.snapshot.graph_file.clone(),
                 node: name,
                 instance: tree_key.1,
-                fixed: &values,
                 scope: view.fixed.scope,
                 run,
                 stale,
@@ -765,7 +762,7 @@ fn details(tree: &mut Tree<'_>, ui: &mut Ui, item: &Item, path: Path, label: &st
         instance: tree.instance,
     };
     // Shown with the values of the tab.
-    let values = Some(Fixed::with(tree.fixed.clone(), tree.scope));
+    let values = Some(Fixed::at(tree.scope));
     if item.table.is_some() {
         let mut target = target();
         let views: Vec<_> = (tree.tables.iter())

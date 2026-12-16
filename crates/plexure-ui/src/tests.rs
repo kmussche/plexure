@@ -6128,7 +6128,6 @@ fn file_picker(mode_limits: Limits) -> crate::file_picker::FilePicker {
         parameter: ParamId(0),
     };
     crate::file_picker::FilePicker::for_parameter(
-        crate::tab_values::Dest::Root,
         key,
         1,
         "data",
@@ -7422,19 +7421,10 @@ fn finish_table(mock: &Mock, run: u64, rows: u64) {
     });
 }
 
-/// Fixes `frequency` in the tab called `name`, as it is, then types `more` after it.
-fn fix_frequency(harness: &mut Harness<'static, PlexureApp>, name: &str, more: &str) {
-    if harness
-        .query_by_label(&format!("state of frequency in {name}"))
-        .is_none()
-    {
-        harness.get_by_label(&format!("values of {name}")).click();
-        steps(harness);
-    }
-    tick(harness, &format!("frequency in {name}"));
-    if !more.is_empty() {
-        type_into(harness, &format!("frequency in {name}"), more);
-    }
+/// Pins the tab called `name` to values of its own.
+fn pin_values(harness: &mut Harness<'static, PlexureApp>, name: &str) {
+    harness.get_by_label(&format!("values of {name}")).click();
+    steps(harness);
 }
 
 fn contexts(harness: &Harness<'static, PlexureApp>) -> Vec<(u32, Vec<Option<String>>)> {
@@ -7444,87 +7434,134 @@ fn contexts(harness: &Harness<'static, PlexureApp>) -> Vec<(u32, Vec<Option<Stri
         .collect()
 }
 
-#[test]
-fn a_tab_takes_the_value_of_its_scope_again() {
-    let (_mock, mut harness) = tab_values_graph();
-    harness.get_by_label("show table of curves").click();
-    steps(&mut harness);
-    fix_frequency(&mut harness, "curves", "2");
-    assert_eq!(state_of(&harness, "frequency in curves"), "a value");
-    assert_eq!(field(&harness, "frequency in curves"), (true, "12".into()));
-
-    choose_state(&mut harness, "frequency in curves", "use parent");
-    assert_eq!(state_of(&harness, "frequency in curves"), "use parent");
-    assert_eq!(field(&harness, "frequency in curves"), (false, "1".into()));
-    assert_eq!(contexts(&harness), [(1, vec![])]);
-    // What it had is there again.
-    tick(&mut harness, "frequency in curves");
-    assert_eq!(field(&harness, "frequency in curves"), (true, "12".into()));
+/// The names of the scopes there are.
+fn all_scopes(harness: &Harness<'static, PlexureApp>) -> Vec<String> {
+    scope_names(harness).into_iter().map(|(n, _)| n).collect()
 }
 
 #[test]
-fn a_tab_with_fixed_values_is_shown_from_a_context_of_its_own() {
+fn pinning_values_makes_a_scope_which_the_tab_is_pinned_to() {
     let (mock, mut harness) = tab_values_graph();
     harness.get_by_label("show table of curves").click();
     steps(&mut harness);
     harness.get_by_label(&format!("{ROWS} rows × 1 columns"));
-    harness.get_by_label("as in the parameters");
-    // A tab is a scope of its own, with no values at first.
     assert_eq!(
         mock.calls(),
         ["set context 1 below 0", "demand curves in 1"]
     );
-    assert_eq!(contexts(&harness), [(1, vec![])]);
 
-    // Fixed as it is, then changed.
-    fix_frequency(&mut harness, "curves", "2");
-    let calls = mock.calls();
+    pin_values(&mut harness, "curves");
+    assert_eq!(calls_starting(&mock, "make scope"), ["make scope below 0"]);
+    assert_eq!(all_scopes(&harness), ["Default", "pinned 1"]);
     assert_eq!(
-        calls[..2],
-        [
-            "set context 1 below 0".to_owned(),
-            "demand curves in 1".into()
-        ]
+        scope_values(&harness, "pinned 1"),
+        [(FREQUENCY, Some("1".into()))]
     );
-    assert_eq!(calls[2..], ["set context 1 below 0", "set context 1 below 0"]);
-    assert_eq!(contexts(&harness), [(1, vec![Some("12".into())])]);
-    assert!(has_tab(&harness, "📋 curves 📌1"));
-    // The inputs are as they were.
+    let tab = Tab::Table(Target::result("curves"));
+    assert_eq!(scope_of_tab(&harness, &tab), "pinned 1");
+    assert!(has_tab(&harness, "📋 curves · pinned 1"));
+    // The tab's context sets nothing: the scope does.
+    assert_eq!(contexts(&harness), [(1, vec![])]);
+    // The scope the inputs show stays, and it is what they change.
+    type_into(&mut harness, "frequency", "2");
+    let snapshot = harness.state().snapshot();
     assert_eq!(
-        harness.state().snapshot().params[0].state.text.as_deref(),
+        snapshot.contexts[0].params[0].state.text.as_deref(),
         Some("1")
     );
 
-    // The tab shows what the context has: computing, while the root is done.
-    harness.get_by_label("updating curves");
-    let run = mock.run_of(0);
-    finish_table(&mock, run, 5);
+    // Its values are edited like those of any scope.
+    harness.get_by_label("edit values of curves").click();
     steps(&mut harness);
-    harness.get_by_label("5 rows × 1 columns");
-    assert!(matches!(
-        harness.state().snapshot().nodes[0],
-        NodeState::Done { .. }
-    ));
+    assert_eq!(
+        harness.state().selected_scope().map(|s| s.name.as_str()),
+        Some("pinned 1")
+    );
+    type_into(&mut harness, "frequency", "3");
+    assert_eq!(
+        scope_values(&harness, "pinned 1"),
+        [(FREQUENCY, Some("13".into()))]
+    );
+}
 
-    // What is done in it is done there.
-    harness.get_by_label("recompute in curves").click();
-    steps(&mut harness);
-    assert_eq!(mock.calls().last().unwrap(), "recompute 0");
-
-    // Closed, its context goes.
-    harness
-        .state_mut()
-        .close(&Tab::Table(Target::result("curves")));
-    steps(&mut harness);
-    assert!(!has_tab(&harness, "📋 curves 📌1"));
-    assert_eq!(mock.calls().last().unwrap(), "drop context 1");
-    assert!(contexts(&harness).is_empty());
-
-    // Opened again, it has no values: they went with the tab.
+#[test]
+fn a_tab_with_values_of_its_own_releases_its_scope_when_it_is_closed_or_moved() {
+    let (mock, mut harness) = tab_values_graph();
     harness.get_by_label("show table of curves").click();
     steps(&mut harness);
+    pin_values(&mut harness, "curves");
+    // Unpinned, it follows again and the scope goes.
+    pin(&mut harness, "curves");
+    assert_eq!(all_scopes(&harness), ["Default"]);
+
+    pin_values(&mut harness, "curves");
+    let tab = Tab::Table(Target::result("curves"));
+    harness.state_mut().close(&tab);
+    steps(&mut harness);
+    assert_eq!(all_scopes(&harness), ["Default"]);
+    assert_eq!(harness.state().fixed(&tab).unwrap().scope, None);
+    assert!(contexts(&harness).is_empty());
+
+    // A renamed one is kept.
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    pin_values(&mut harness, "curves");
+    let id = harness.state().fixed(&tab).unwrap().scope.unwrap();
+    mock.update(|s| {
+        s.scopes.rename(id, "mine").unwrap();
+        s.apply_scopes();
+    });
+    steps(&mut harness);
+    assert!(harness.query_by_label("edit values of curves").is_none());
+    harness.state_mut().close(&tab);
+    steps(&mut harness);
+    assert_eq!(all_scopes(&harness), ["Default", "mine"]);
+}
+
+#[test]
+fn one_node_can_be_open_in_tabs_with_other_values() {
+    let (mock, mut harness) = tab_values_graph();
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    harness.get_by_label("duplicate curves").click();
+    steps(&mut harness);
+    assert!(has_tab(&harness, "📋 curves · pinned 1"));
     assert!(has_tab(&harness, "📋 curves"));
-    assert_eq!(contexts(&harness), [(2, vec![])]);
+    assert_eq!(contexts(&harness), [(1, vec![]), (2, vec![])]);
+
+    // A duplicate of that one has a scope of its own beside the first.
+    let tab = tab_of_curves(1);
+    harness.state_mut().duplicate_later(tab);
+    steps(&mut harness);
+    let names = harness.state().scope_tree();
+    let names: Vec<(String, usize)> = (names.into_iter())
+        .map(|(s, d)| (s.name.clone(), d))
+        .collect();
+    let expected = [("Default", 0), ("pinned 1", 1), ("pinned 2", 1)];
+    assert_eq!(names, expected.map(|(n, d)| (n.to_owned(), d)));
+    let instances: Vec<u32> = harness.state().tables.keys().map(|t| t.instance).collect();
+    assert_eq!(instances, [0, 1, 2]);
+    assert!(calls_starting(&mock, "drop").is_empty());
+
+    harness.state_mut().close(&tab_of_curves(1));
+    steps(&mut harness);
+    assert_eq!(all_scopes(&harness), ["Default", "pinned 2"]);
+}
+
+#[test]
+fn unpinning_does_not_leave_two_tabs_which_follow() {
+    let (_mock, mut harness) = tab_values_graph();
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    harness.get_by_label("duplicate curves").click();
+    steps(&mut harness);
+    click_tab(&mut harness, "📋 curves · pinned 1");
+    harness.state_mut().place(&tab_of_curves(1), None);
+    steps(&mut harness);
+    let open: Vec<bool> = harness.state().tables.values().map(|v| v.open).collect();
+    assert_eq!(open, [true]);
+    assert_eq!(all_scopes(&harness), ["Default"]);
+    assert!(harness.state().docking.visible(&tab_of_curves(0)));
 }
 
 /// What the app last said is in view and in front in `context`.
@@ -7578,7 +7615,7 @@ fn a_tab_with_values_of_its_own_is_in_front_in_its_context() {
     let (mock, mut harness) = tab_values_graph();
     harness.get_by_label("show table of curves").click();
     steps(&mut harness);
-    fix_frequency(&mut harness, "curves", "2");
+    pin_values(&mut harness, "curves");
     // Shown from its own context: the main scope has nothing of it in front.
     assert!(last_demand(&mock, 0).is_none_or(|(_, front)| front.is_empty()));
     let both = Some((vec!["curves".to_owned()], vec!["curves".to_owned()]));
@@ -7620,74 +7657,20 @@ fn the_session_settings_have_how_many_runs_there_are_at_once() {
 }
 
 #[test]
-fn one_node_can_be_open_in_tabs_with_other_values() {
-    let (mock, mut harness) = tab_values_graph();
+fn a_row_selected_in_a_pinned_tab_is_selected_in_its_scope() {
+    let (_mock, mut harness) = tab_values_graph();
     harness.get_by_label("show table of curves").click();
     steps(&mut harness);
-    harness.get_by_label("duplicate curves").click();
-    steps(&mut harness);
-    // With the values of the original fixed.
-    assert!(has_tab(&harness, "📋 curves 📌1"));
-    assert!(has_tab(&harness, "📋 curves"));
-    assert_eq!(contexts(&harness), [(1, vec![]), (2, vec![Some("1".into())])]);
-
-    type_into(&mut harness, "frequency in curves (2)", "3");
-    click_tab(&mut harness, "📋 curves");
-    fix_frequency(&mut harness, "curves", "4");
-    assert_eq!(tabs_titled(&harness, "📋 curves 📌1"), 2);
-    assert_eq!(
-        contexts(&harness),
-        [(1, vec![Some("14".into())]), (2, vec![Some("13".into())])]
-    );
-    // Each computes for its own.
-    let requests = mock.0.borrow_mut().engine.take_requests();
-    let runs = requests
-        .iter()
-        .filter(|r| matches!(r, Request::Run { node: 0, .. }));
-    assert_eq!(runs.count(), 2, "{requests:?}");
-
-    // Through the menu of the tab too.
-    harness
-        .state_mut()
-        .duplicate_later(Tab::Table(Target::result("curves")));
-    steps(&mut harness);
-    let same = harness.query_all_by_role_and_label(Role::Tab, "📋 curves 📌1");
-    assert_eq!(same.count(), 3);
-    assert_eq!(contexts(&harness).len(), 3);
-    let instances: Vec<u32> = harness.state().tables.keys().map(|t| t.instance).collect();
-    assert_eq!(instances, [0, 1, 2]);
-}
-
-#[test]
-fn a_row_selected_in_a_tab_with_values_fixes_what_it_sets() {
-    let (mock, mut harness) = tab_values_graph();
-    harness.get_by_label("show table of curves").click();
-    steps(&mut harness);
-    fix_frequency(&mut harness, "curves", "");
-    // The same values as the inputs: the same result.
+    pin_values(&mut harness, "curves");
     harness.get_by_label("row 3 of curves").click();
     steps(&mut harness);
-    assert_eq!(mock.calls().last().unwrap(), "select 2");
-    assert!(has_tab(&harness, "📋 curves 📌2"));
-    assert_eq!(
-        contexts(&harness),
-        [(1, vec![Some("1".into()), Some("2".into())])]
-    );
+    assert!(scope_values(&harness, "pinned 1").contains(&(SAMPLE, Some("2".into()))));
     // Not in the inputs.
     assert_eq!(harness.state().snapshot().params[1].state.text, None);
-    // Nothing was told back.
-    steps(&mut harness);
-    let sets = mock
-        .calls()
-        .iter()
-        .filter(|c| c.starts_with("set context"))
-        .count();
-    // Once to make it, once to fix the values.
-    assert_eq!(sets, 2);
+    assert_eq!(contexts(&harness), [(1, vec![])]);
 }
-
 #[test]
-fn values_of_tabs_are_kept_and_their_contexts_made_again_after_a_restart() {
+fn made_scopes_are_kept_over_a_restart_and_released_after_it() {
     let memory = Memory::default();
     let mock = of_file(tab_values_graph_only());
     let mut harness = started(&mock, &memory);
@@ -7697,63 +7680,29 @@ fn values_of_tabs_are_kept_and_their_contexts_made_again_after_a_restart() {
     steps(&mut harness);
     harness.get_by_label("show table of curves").click();
     steps(&mut harness);
-    harness.get_by_label("duplicate curves").click();
-    steps(&mut harness);
-    click_tab(&mut harness, "📋 curves");
-    fix_frequency(&mut harness, "curves", "2");
-    assert!(has_tab(&harness, "📋 curves 📌1"));
+    pin_values(&mut harness, "curves");
+    assert!(has_tab(&harness, "📋 curves · pinned 1"));
+    let saved = mock.0.borrow().scopes.saved();
     drop(harness);
+    // Quitting releases nothing.
+    assert_eq!(mock.0.borrow().scopes.saved(), saved);
 
     let mock = of_file(tab_values_graph_only());
-    let harness = started(&mock, &memory);
-    assert_eq!(tabs_titled(&harness, "📋 curves 📌1"), 2);
-    let made = mock.calls();
-    let made: Vec<&String> = made
-        .iter()
-        .filter(|c| c.starts_with("set context"))
-        .collect();
-    assert_eq!(made.len(), 2, "{made:?}");
-    let mut values: Vec<_> = contexts(&harness).into_iter().map(|(_, v)| v).collect();
-    values.sort();
-    assert_eq!(values, [vec![Some("1".into())], vec![Some("12".into())]]);
+    mock.update(|s| {
+        s.scopes = plexure_core::ScopeTree::from_saved(saved);
+        s.apply_scopes();
+    });
+    let mut harness = started(&mock, &memory);
+    assert!(has_tab(&harness, "📋 curves · pinned 1"));
+    let tab = Tab::Table(Target::result("curves"));
+    harness.state_mut().close(&tab);
+    steps(&mut harness);
+    assert_eq!(all_scopes(&harness), ["Default"]);
 }
-
 /// The graph of [`tab_values_graph`], without a session.
 fn tab_values_graph_only() -> Graph {
     let (mock, _) = tab_values_graph();
     mock.0.borrow().engine.graph().clone()
-}
-
-#[test]
-fn a_fixed_value_of_a_parameter_which_is_gone_is_dropped_with_a_warning() {
-    let (mock, mut harness) = tab_values_graph();
-    harness.get_by_label("show table of curves").click();
-    steps(&mut harness);
-    fix_frequency(&mut harness, "curves", "");
-    assert_eq!(contexts(&harness).len(), 1);
-    // `frequency` is now a float.
-    let mut g = GraphBuilder::new();
-    let frequency = g.add_parameter("float", Some("frequency".into()));
-    g.add_node(
-        "curves",
-        None,
-        vec![input(
-            "f",
-            "float",
-            Binding::Parameter {
-                parameter: frequency,
-            },
-        )],
-        "polars.DataFrame",
-    )
-    .unwrap();
-    mock.update(|s| s.set_graph(g.build().unwrap()));
-    steps(&mut harness);
-    assert!(has_tab(&harness, "📋 curves 📌"));
-    // The tab is still pinned, without values now.
-    assert_eq!(contexts(&harness), [(1, vec![])]);
-    harness.get_by_label("as in the parameters");
-    harness.get_by_label("warning");
 }
 
 #[test]
@@ -8052,15 +8001,13 @@ fn a_following_tab_shows_the_selected_scope_and_a_pinned_one_stays() {
     let other = snapshot.contexts.iter().find(|c| c.id == 2).unwrap();
     assert_eq!(other.params[0].state.text.as_deref(), Some("1"));
 
-    // Unpinned, it follows again.
+    // Unpinned, it would follow beside the one which follows already: that
+    // one is shown instead.
     click_tab(&mut harness, "📋 curves · scope 2");
     pin(&mut harness, "curves");
-    assert_eq!(harness.state().fixed(&tab).unwrap().scope, None);
     assert!(harness.query_by_label_contains("go to tab").is_none());
-    assert_eq!(
-        calls_starting(&mock, "set context").last().unwrap(),
-        "set context 1 below 0"
-    );
+    assert!(!harness.state().tables[&Target::result("curves")].open);
+    assert!(harness.state().docking.visible(&second));
 }
 
 #[test]
@@ -8161,18 +8108,15 @@ fn a_tab_whose_scope_is_not_there_goes_below_the_one_shown() {
 }
 
 #[test]
-fn closing_a_tab_drops_its_values_and_its_scope() {
+fn closing_a_tab_drops_its_pin() {
     let (_mock, mut harness) = tab_values_graph();
     harness.get_by_label("show table of curves").click();
     steps(&mut harness);
-    fix_frequency(&mut harness, "curves", "2");
-    assert!(has_tab(&harness, "📋 curves 📌1"));
+    pin(&mut harness, "curves");
     let tab = Tab::Table(Target::result("curves"));
     harness.state_mut().close(&tab);
     steps(&mut harness);
-    let fixed = harness.state().fixed(&tab).unwrap();
-    assert!(fixed.values.is_empty());
-    assert_eq!(fixed.scope, None);
+    assert_eq!(harness.state().fixed(&tab).unwrap().scope, None);
     // Gone from the session too.
     assert!(contexts(&harness).is_empty());
     harness.get_by_label("show table of curves").click();
@@ -8180,7 +8124,6 @@ fn closing_a_tab_drops_its_values_and_its_scope() {
     assert!(has_tab(&harness, "📋 curves"));
     assert_eq!(contexts(&harness), [(2, vec![])]);
 }
-
 #[test]
 fn the_selected_scope_is_kept_with_the_file() {
     let memory = Memory::default();
@@ -8235,17 +8178,15 @@ fn a_tab_has_a_short_title_and_its_details_on_hover() {
     steps(&mut harness);
     // A following tab says no scope; a pinned one does.
     assert!(has_tab(&harness, "📋 curves"));
-    pin(&mut harness, "curves (2)");
-    assert!(has_tab(&harness, "📋 curves · scope 2"));
-    fix_frequency(&mut harness, "curves (2)", "3");
-    assert!(has_tab(&harness, "📋 curves · scope 2 📌1"));
+    pin_values(&mut harness, "curves (2)");
+    assert!(has_tab(&harness, "📋 curves · pinned 1"));
 
     harness
-        .get_by_role_and_label(Role::Tab, "📋 curves · scope 2 📌1")
+        .get_by_role_and_label(Role::Tab, "📋 curves · pinned 1")
         .hover();
     harness.run_steps(8);
-    harness.get_by_label_contains("Pinned to scope: Default/scope 2");
-    harness.get_by_label_contains("Fixed values: frequency=");
+    harness.get_by_label_contains("Pinned to scope: Default/scope 2/pinned 1");
+    harness.get_by_label_contains("Its values: frequency=");
     harness.get_by_label_contains("Duplicate 2 of this result");
 
     // Cut short.
@@ -8256,7 +8197,6 @@ fn a_tab_has_a_short_title_and_its_details_on_hover() {
     let expected = format!("📋 {}…", "n".repeat(37));
     assert!(has_tab(&harness, &expected));
 }
-
 #[test]
 fn a_tab_is_renamed_through_its_menu_and_the_title_is_kept() {
     let (_mock, mut harness) = tab_values_graph();
@@ -8283,20 +8223,20 @@ fn a_tab_is_renamed_through_its_menu_and_the_title_is_kept() {
     assert_eq!(back.title.as_deref(), Some("spectrum"));
 
     // The marks stay.
-    fix_frequency(&mut harness, "curves", "");
-    assert!(has_tab(&harness, "📋 spectrum 📌1"));
+    pin(&mut harness, "curves");
+    assert!(has_tab(&harness, "📋 spectrum 📌"));
 
     // Duplicates do not take it.
     harness.state_mut().duplicate_later(tab);
     steps(&mut harness);
-    assert!(has_tab(&harness, "📋 curves 📌1"));
+    assert!(has_tab(&harness, "📋 curves · pinned 1"));
 
-    tab_menu(&mut harness, "📋 spectrum 📌1");
+    tab_menu(&mut harness, "📋 spectrum · Default");
     harness.get_by_label_contains("Title").click();
     steps(&mut harness);
     harness.get_by_label("Reset title").click();
     steps(&mut harness);
-    assert!(!has_tab(&harness, "📋 spectrum 📌1"));
+    assert!(!has_tab(&harness, "📋 spectrum · Default"));
 }
 
 #[test]
@@ -8316,13 +8256,14 @@ fn tabs_of_a_scope_are_tinted_alike() {
         .requests
         .push(crate::Request::new(a, false));
     steps(&mut harness);
+    harness.state_mut().select_scope(1);
     harness.state_mut().pin(&tab_of_curves(1));
-    let tab = tab_of_curves;
     let state = harness.state();
-    let first = crate::tab_values::tint(state, &tab(1));
-    assert!(first.is_some());
-    assert_eq!(first, crate::tab_values::tint(state, &tab(1)));
-    assert_ne!(crate::scopes::color(1), crate::scopes::color(2));
+    let first = crate::tab_values::tint(state, &plain);
+    let second = crate::tab_values::tint(state, &tab_of_curves(1));
+    assert_eq!(first, Some(crate::scopes::color(2)));
+    assert_eq!(second, Some(crate::scopes::color(1)));
+    assert_ne!(first, second);
 }
 
 fn tab_of_curves(instance: u32) -> Tab {
@@ -9093,10 +9034,10 @@ fn confirm_all_sends_every_path_of_the_job() {
 #[test]
 fn an_exporter_of_a_tab_with_values_has_its_context_fixed() {
     let (mock, mut harness) = export_graph();
-    fix_frequency(&mut harness, "shot", "3");
+    pin_values(&mut harness, "shot");
     let tab = Tab::Image(Target::result("shot"));
     let context = harness.state().fixed(&tab).unwrap().context().unwrap();
-    tab_menu(&mut harness, &format!("{} shot 📌1", icons::IMAGE));
+    tab_menu(&mut harness, &format!("{} shot · pinned 1", icons::IMAGE));
     harness.get_by_label("Add exporter…").click();
     steps(&mut harness);
     harness.get_by_label("add exporter").click();
@@ -9107,11 +9048,11 @@ fn an_exporter_of_a_tab_with_values_has_its_context_fixed() {
     // The values were fixed as the tab has them, not the inputs.
     let saved = state.jobs.automatic();
     assert_eq!(saved.len(), 1);
-    assert_eq!(saved[0].name, format!("{} shot 📌1", icons::IMAGE));
+    assert_eq!(saved[0].name, format!("{} shot · pinned 1", icons::IMAGE));
     assert_eq!(
         saved[0].axes[0].values,
         plexure_core::JobValues::List {
-            values: vec!["13".into()]
+            values: vec!["1".into()]
         }
     );
 }

@@ -328,9 +328,7 @@ impl PlexureApp {
 
     /// Pins a tab to a scope (and so makes the session move its context).
     pub(crate) fn move_tab_to(&mut self, tab: &Tab, scope: ScopeId) {
-        if let Some(fixed) = self.fixed_mut(tab) {
-            fixed.scope = Some(scope);
-        }
+        self.place(tab, Some(scope));
     }
 
     /// The views of what `tab` shows: the instance of each, whether it is open

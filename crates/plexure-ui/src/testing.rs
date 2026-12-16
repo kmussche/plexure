@@ -882,6 +882,33 @@ impl Backend for Mock {
                     s.apply_scopes();
                 }
             }),
+            UiAction::MakeScope {
+                parent,
+                values,
+                ui,
+                request,
+            } => self.update(|s| {
+                s.calls.push(format!("make scope below {parent}"));
+                s.scopes.pull(&s.engine);
+                if s.scopes.make(&s.engine, parent, &values, &ui, &request).is_ok() {
+                    s.apply_scopes();
+                }
+            }),
+            UiAction::UseScopes { ui, used, released } => self.update(|s| {
+                s.scopes.pull(&s.engine);
+                let main = s.scopes.main_scope();
+                let MockState {
+                    scopes,
+                    contexts,
+                    jobs,
+                    ..
+                } = s;
+                scopes.use_scopes(&ui, &used, &released, |id| {
+                    !jobs.using(id, main).is_empty()
+                        || contexts.has_below(ScopeTree::context(id))
+                });
+                s.apply_scopes();
+            }),
             UiAction::RenameScope { id, name } => self.update(|s| {
                 s.calls.push(format!("rename scope {id} to {name}"));
                 if s.scopes.rename(id, &name).is_ok() {

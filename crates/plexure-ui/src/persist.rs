@@ -97,6 +97,8 @@ impl Settings {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Global {
+    /// What the UI calls itself to sessions.
+    ui: Option<String>,
     /// Which sections of the Control tab are open.
     sections: crate::live_view::Sections,
     /// How the Statistics tab is viewed.
@@ -207,6 +209,14 @@ fn find_selection(graph: &Graph, (kind, name): &(BoxKind, String)) -> Option<Sel
     }
 }
 
+/// A name for a UI which none other has: when it was made and, natively, a
+/// random number.
+pub(crate) fn new_ui_id() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let now = jiff::Timestamp::now().as_nanosecond();
+    format!("{:016x}", RandomState::new().hash_one(now))
+}
+
 /// The state of the app as it is stored.
 #[derive(Default)]
 pub(crate) struct Persistence {
@@ -255,6 +265,9 @@ impl PlexureApp {
         // A session that has a theme already knows better.
         self.theme = self.theme.or(settings.dark);
         if let Some(global) = parse::<Global>(&self.persistence.entries, GLOBAL) {
+            if let Some(ui) = global.ui {
+                self.ui_id = ui;
+            }
             self.sections = global.sections;
             self.statistics.settings = global.statistics;
             self.recent_places = global.recent_places;
@@ -377,6 +390,7 @@ impl PlexureApp {
         };
         entries.push((SETTINGS_KEY.to_owned(), serde_json::to_string(&settings)));
         let global = Global {
+            ui: Some(self.ui_id.clone()),
             sections: self.sections,
             statistics: self.statistics.settings.clone(),
             recent_places: self.recent_places.clone(),

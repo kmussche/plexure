@@ -1262,6 +1262,53 @@ impl Session {
         self.edit_scopes(|scopes, _, _| scopes.create(parent, name))
     }
 
+    /// See [`UiAction::MakeScope`].
+    pub fn make_scope(
+        &self,
+        graph_version: u64,
+        parent: ScopeId,
+        values: &[(ParamKey, Option<String>)],
+        ui: &str,
+        request: &str,
+    ) -> Result<(), String> {
+        let mut state = self.lock();
+        if graph_version != state.shown.graph_version {
+            return Ok(());
+        }
+        let result = state.shown.edit_scopes(|scopes, _, engine| {
+            scopes.make(engine, parent, values, ui, request).map(|_| ())
+        });
+        self.inner.publish(&mut state);
+        result
+    }
+
+    /// See [`UiAction::UseScopes`].
+    pub fn use_scopes(
+        &self,
+        graph_version: u64,
+        ui: &str,
+        used: &BTreeSet<ScopeId>,
+        released: &BTreeSet<ScopeId>,
+    ) {
+        let mut state = self.lock();
+        if graph_version != state.shown.graph_version {
+            return;
+        }
+        let shown = &mut state.shown;
+        let main = shown.scopes.main_scope();
+        let with_jobs: BTreeSet<ScopeId> = (shown.scopes.scopes().iter())
+            .map(|s| s.id)
+            .filter(|&id| !shown.jobs.using(id, main).is_empty())
+            .collect();
+        let _ = shown.edit_scopes(|scopes, contexts, _| {
+            scopes.use_scopes(ui, used, released, |id| {
+                with_jobs.contains(&id) || contexts.has_below(ScopeTree::context(id))
+            });
+            Ok(())
+        });
+        self.inner.publish(&mut state);
+    }
+
     /// Gives scope `id` another name.
     pub fn rename_scope(&self, id: ScopeId, name: &str) -> Result<(), String> {
         self.edit_scopes(|scopes, _, _| scopes.rename(id, name))
@@ -2676,6 +2723,19 @@ impl Session {
                 if let Err(why) = self.create_scope(parent, &name) {
                     eprintln!("error: scope `{name}`: {why}");
                 }
+            }
+            UiAction::MakeScope {
+                parent,
+                values,
+                ui,
+                request,
+            } => {
+                if let Err(why) = self.make_scope(graph_version, parent, &values, &ui, &request) {
+                    eprintln!("error: scope: {why}");
+                }
+            }
+            UiAction::UseScopes { ui, used, released } => {
+                self.use_scopes(graph_version, &ui, &used, &released);
             }
             UiAction::RenameScope { id, name } => {
                 if let Err(why) = self.rename_scope(id, &name) {

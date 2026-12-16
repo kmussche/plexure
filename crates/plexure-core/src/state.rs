@@ -297,6 +297,11 @@ pub struct Snapshot {
 /// they are likewise).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScopeSnapshot {
+    /// Of a scope Plexure made to pin a tab (see
+    /// [`crate::UiAction::MakeScope`]), and which was not renamed: what the UI
+    /// which asked for it called the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<String>,
     pub id: crate::scopes::ScopeId,
     /// What a UI calls its context.
     pub context: ContextId,

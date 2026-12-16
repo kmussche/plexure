@@ -120,32 +120,28 @@ the file.
 
 A table, image, plot or value tab **follows** the scope shown: select another scope and it
 shows its node there. What you do in it (selecting a row, a plot's setter, Recompute) is
-done in that scope. Pin a tab to keep it in one scope, or with values of its own, to see a
-node with other values next to the others (the same plot for two `method`s, say):
+done in that scope. Pin a tab to keep it in one scope, to see a node with other values next
+to the others (the same plot for two `method`s, say):
 
 - "📌 Pin" in the bar at the top of the tab keeps it in the scope shown now; press it again
   to follow the scope shown again. The buttons of Nodes open following tabs; pinned ones are
   listed in the Tabs section of Control.
-- "📌 Pin values" lists the parameters the result depends on, with the same controls, and
-  pins the tab. Set one to fix it in this tab; the title says how many values are fixed
-  (`curves 📌1`) and hovering the tab lists them. What is not fixed follows the scope the
-  tab is pinned to.
+- "📌 Pin values" makes a scope below the tab's, named `pinned 1` and so on, which sets the
+  values the result has now, and pins the tab to it: the tab stays as it is when the scope
+  above changes. Change its values like those of any scope; ✏ in the bar selects it.
+- "Duplicate tab" (🗐 in that bar, or right-click the tab) opens another tab of the same
+  node, pinned to such a scope of its own: one node, several tabs.
+- A scope made so goes when its last tab is closed, unpinned or moved elsewhere, unless you
+  renamed it, made scopes below it or a job uses it. Quitting keeps it.
 - Right-click a tab to give it a title ("Title", then Enter; "Reset title" brings back the
   node's name) or to pin it to another scope ("Pin to scope…", "Move to scope…"). With
   several scopes a pinned tab's title says which one (`curves · tuning`) and it is tinted
   with the scope's colour, shown as a dot in the path above the parameters. Sort, zoom and
   plot settings are the tab's, the same in every scope.
-- "Duplicate tab" (🗐 in that bar, or right-click the tab) opens another tab of the same
-  node, pinned, with the values in effect fixed, ready to be changed: one node, several tabs.
-  Closing a tab drops its pin and values.
-- In a pinned tab, Recompute, Confirm and Run in the bar and selecting a row (it fixes what
-  the row selects in the tab) act with the values of the tab; what callbacks of an
-  interactive plot set goes to the scope the tab shows, so that it reaches all its tabs.
-  Editing metadata
+- In a pinned tab, what you do (Recompute, Confirm and Run in the bar, selecting a row, a
+  plot's setter) is done in its scope, so it reaches the other tabs there. Editing metadata
   works in every tab (it edits the records of the key values the tab has); a tab shows what
   the node displayed with its values if debug display is on in the scope it shows.
-- What does not depend on the values a tab fixes is not computed again for it. The values
-  are kept per file; one of a parameter which is gone is dropped (⚠ in the bar).
 - Drag tabs to dock them elsewhere. "View" shows and hides the panels and the file
   browser, and resets the layout. The file browser stays left or right.
 - Values, node positions, the layout, open tabs and plot settings are remembered per
