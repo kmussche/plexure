@@ -26,3 +26,13 @@ State database and e2e tests: another version keeps the settings and nothing els
 
 ## Docs
 Spec "Keeping state", AGENTS.md on `SCHEMA_VERSION`.
+
+## Done
+As planned, with these details:
+- The entry is `settings` (`Settings` in `persist.rs`), and `SCHEMA_VERSION` is 51. What was
+  chosen before this update is still lost once: it is in the old `global` entry.
+- Settings are the choices: also the lock of the graph, "Highlight related", hiding the
+  parameter nodes, the items of the output rows, hiding the column types and the filters of
+  the Logging view. The open sections of Control, the view of Statistics and the folders
+  picked from before are discarded like layouts.
+- A damaged database is still started over, settings included.

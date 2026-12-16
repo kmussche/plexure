@@ -29,7 +29,7 @@ While a set is underway, this file has its table (here its one example row):
 
 | # | Plan | Size | Needs | Status |
 |---|------|------|-------|--------|
-| 01 | [Settings are kept across updates](01-reload-mode-is-kept.md) | S | – | ready |
+| 01 | [Settings are kept across updates](01-reload-mode-is-kept.md) | S | – | done |
 | 02 | [Pixel tooltip for images only](02-pixel-tooltip-only-for-images.md) | S | – | ready |
 | 03 | [No ghost of a zoomed animation](03-animations-leave-no-ghost.md) | S | – | ready |
 | 04 | [Directories of "Modules" fold](04-module-directories-fold.md) | S | – | ready |

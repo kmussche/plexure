@@ -1448,8 +1448,14 @@ the page was opened at: with another port or in another browser, nothing is rest
 Since all tabs share one session, a restarted server restores the values and file stored
 by the first tab to reach it.
 
-Both databases carry a schema version. A database of another version, older or newer, is
-emptied entirely; there is no migration. A damaged SQLite file is replaced. If the database
+Both databases carry a schema version, which changes with most releases. A database of
+another version, older or newer, is emptied; there is no migration. Only the settings
+survive: "When the file changes", the choice for browser nodes, "Runs at once", the theme,
+the lock of the graph, "Highlight related" and its settings, hiding the parameter nodes,
+what the rows of the outputs have, hiding the pixel tooltip and the column types, and the
+filters of the Logging view. Each is read by itself: one which this Plexure does not know
+or cannot read is its default. Layouts, open tabs, places of boxes and folders and
+everything else are discarded. A damaged SQLite file is replaced, settings included. If the database
 cannot be used at all, Plexure works without keeping anything.
 
 ## Computation

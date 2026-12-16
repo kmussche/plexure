@@ -7,7 +7,7 @@ mod web {
     use plexure_core::{
         Action, ActionRequest, BrowserMemory, Bundle, COMMIT, COMMIT_EVENT, COMMIT_HEADER,
         Connection, ContextId, DataReply, Event, ExportQuery, Follower, LOG_EVENT, LogBatch,
-        PageAction, ROOT_CONTEXT, RUNS_EVENT, RunBatch, SCHEMA_VERSION, Snapshot, Stats, UiAction,
+        PageAction, ROOT_CONTEXT, RUNS_EVENT, RunBatch, SCHEMA_VERSION, SETTINGS_KEY, Snapshot, Stats, UiAction,
         UiQuery, UiReply, is_browser_run, page_action, wants_mirror,
     };
     use plexure_ui::{
@@ -26,10 +26,10 @@ mod web {
     /// The browser's database, see `db.js`.
     #[wasm_bindgen(module = "/src/db.js")]
     extern "C" {
-        /// Opens it, discarding another version, and returns all entries as a JSON
-        /// object.
+        /// Opens it, discarding another version but for the entry `settings`, and
+        /// returns all entries as a JSON object.
         #[wasm_bindgen(catch)]
-        async fn load(version: u32) -> Result<JsValue, JsValue>;
+        async fn load(version: u32, settings: &str) -> Result<JsValue, JsValue>;
         #[wasm_bindgen(catch)]
         fn save(keys: Vec<String>, values: Vec<String>) -> Result<(), JsValue>;
     }
@@ -70,7 +70,7 @@ mod web {
     /// What the database holds; `None` (e.g. when the browser does not allow
     /// storage) if it cannot be used.
     async fn stored() -> Option<BTreeMap<String, String>> {
-        match load(SCHEMA_VERSION).await {
+        match load(SCHEMA_VERSION, SETTINGS_KEY).await {
             Ok(json) => serde_json::from_str(&json.as_string()?).ok(),
             Err(e) => {
                 web_sys::console::warn_2(&"nothing will be kept:".into(), &e);

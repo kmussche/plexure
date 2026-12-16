@@ -3867,6 +3867,13 @@ impl Store for Memory {
     }
 }
 
+impl Memory {
+    fn write_settings(&self, json: &str) {
+        self.clone()
+            .write(&[(plexure_core::SETTINGS_KEY.into(), json.into())]);
+    }
+}
+
 /// The app as it starts with `memory`, showing the session of `mock`.
 fn started(mock: &Mock, memory: &Memory) -> Harness<'static, PlexureApp> {
     let entries = memory.0.borrow().clone();
@@ -3950,6 +3957,19 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
     let harness = started(&mock, &memory);
     assert_eq!(mock.0.borrow().restores.last(), Some(&restore));
     drop(harness);
+}
+
+#[test]
+fn settings_are_read_field_by_field() {
+    let memory = Memory::default();
+    let settings = r#"{"on_change":"reload","max_runs":"many","of_another_version":1,
+                       "hide_column_types":true}"#;
+    memory.write_settings(settings);
+    let harness = started(&of_file(sample()), &memory);
+    let app = harness.state();
+    assert_eq!(app.on_change(), OnChange::Reload);
+    assert!(app.hide_column_types);
+    assert_eq!(app.max_runs, None);
 }
 
 /// Ticks or unticks an entry of the menu of the title "Outputs".

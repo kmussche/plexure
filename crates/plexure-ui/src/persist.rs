@@ -3,9 +3,11 @@
 //! frontend keeps in a [`Store`]. Results are not kept: they are computed again.
 //!
 //! Increase [`plexure_core::SCHEMA_VERSION`] when changing the meaning or shape of
-//! anything stored here.
+//! anything stored here. The entry of the settings is kept across versions: give a
+//! setting whose meaning or shape changes another name.
 //!
-//! The keys are `global`, `root:<root directory>` and `file:<`[`file_key`]`>`.
+//! The keys are `settings` ([`SETTINGS_KEY`]), `global`, `root:<root directory>`
+//! and `file:<`[`file_key`]`>`.
 
 use crate::dock::Tab;
 use crate::image_view::ImageView;
@@ -19,7 +21,7 @@ use crate::{BoxIdentity, BoxKind, GraphSelection, HighlightSettings, OnChange, P
 use egui::{Context, Pos2, Rect, pos2, vec2};
 use egui_dock::DockState;
 use plexure_core::{
-    Graph, PyodideMode, Restore, SavedSelection, Selected, file_key,
+    Graph, PyodideMode, Restore, SETTINGS_KEY, SavedSelection, Selected, file_key,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -54,20 +56,22 @@ impl Window {
     }
 }
 
+/// What the user chose, as opposed to how things were left: it survives another
+/// schema version.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Global {
+struct Settings {
     on_change: OnChange,
     /// What was chosen for browser nodes in the browser.
     pyodide: PyodideMode,
     /// How many runs of node functions the user chose to have underway at
     /// once; `None` is the session's.
     max_runs: Option<usize>,
+    /// Whether the dark theme was chosen; `None` follows the system.
+    dark: Option<bool>,
     highlighting: bool,
     highlight: HighlightSettings,
     hide_parameter_nodes: bool,
-    /// Which sections of the Control tab are open.
-    sections: crate::live_view::Sections,
     /// Whether dragging a box of the graph pans instead of moving it.
     graph_locked: bool,
     /// What the rows of the output table have; `None` is the default.
@@ -76,12 +80,29 @@ struct Global {
     hide_column_types: bool,
     /// What the log panel shows.
     log: LogFilter,
+}
+
+impl Settings {
+    /// The stored ones, field by field: one which is unknown or cannot be read
+    /// is its default.
+    fn load(entries: &BTreeMap<String, String>) -> Self {
+        let mut stored: serde_json::Map<String, serde_json::Value> =
+            parse(entries, SETTINGS_KEY).unwrap_or_default();
+        let read = |fields| serde_json::from_value::<Self>(serde_json::Value::Object(fields));
+        stored.retain(|name, value| read([(name.clone(), value.clone())].into_iter().collect()).is_ok());
+        read(stored).unwrap_or_default()
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Global {
+    /// Which sections of the Control tab are open.
+    sections: crate::live_view::Sections,
     /// How the Statistics tab is viewed.
     statistics: TableSettings,
     /// The folders picked from before, the latest first, by what they were for.
     recent_places: crate::file_picker::Places,
-    /// Whether the dark theme was chosen; `None` follows the system.
-    dark: Option<bool>,
     /// The docking layout last used, without the tabs of documents. For files
     /// without a layout of their own.
     layout: Option<DockState<Tab>>,
@@ -212,29 +233,30 @@ impl PlexureApp {
             dirty: true,
             last_save: f64::NEG_INFINITY,
         };
+        let settings = Settings::load(&self.persistence.entries);
+        self.on_change = settings.on_change;
+        // As does what it says about browser nodes.
+        if self.snapshot.pyodide.is_none() {
+            self.pyodide_mode = settings.pyodide;
+        }
+        self.max_runs = settings.max_runs;
+        self.highlighting = settings.highlighting;
+        self.highlight_settings = settings.highlight;
+        self.hide_parameter_nodes = settings.hide_parameter_nodes;
+        self.graph_locked = settings.graph_locked;
+        if let Some(items) = settings.row_items {
+            self.row_items = items;
+        }
+        self.hide_pixel_tooltip = settings.hide_pixel_tooltip;
+        self.hide_column_types = settings.hide_column_types;
+        self.log.filter = settings.log;
+        // A session that has a theme already knows better.
+        self.theme = self.theme.or(settings.dark);
         if let Some(global) = parse::<Global>(&self.persistence.entries, GLOBAL) {
-            self.on_change = global.on_change;
-            // As does what it says about browser nodes.
-            if self.snapshot.pyodide.is_none() {
-                self.pyodide_mode = global.pyodide;
-            }
-            self.max_runs = global.max_runs;
-            self.highlighting = global.highlighting;
-            self.highlight_settings = global.highlight;
-            self.hide_parameter_nodes = global.hide_parameter_nodes;
             self.sections = global.sections;
-            self.graph_locked = global.graph_locked;
-            if let Some(items) = global.row_items {
-                self.row_items = items;
-            }
-            self.hide_pixel_tooltip = global.hide_pixel_tooltip;
-            self.hide_column_types = global.hide_column_types;
-            self.log.filter = global.log;
             self.statistics.settings = global.statistics;
             self.recent_places = global.recent_places;
             self.note_root();
-            // A session that has a theme already knows better.
-            self.theme = self.theme.or(global.dark);
             if let Some(layout) = global.layout {
                 self.docking.load(layout);
             }
@@ -336,22 +358,25 @@ impl PlexureApp {
     /// Writes what changed since the last time; whether anything did.
     pub fn save(&mut self) -> bool {
         let mut entries = Vec::new();
-        let global = Global {
+        let settings = Settings {
             on_change: self.on_change,
             pyodide: self.pyodide_mode,
             max_runs: self.max_runs,
+            dark: self.theme,
             highlighting: self.highlighting,
             highlight: self.highlight_settings.clone(),
             hide_parameter_nodes: self.hide_parameter_nodes,
-            sections: self.sections,
             graph_locked: self.graph_locked,
             row_items: Some(self.row_items.clone()),
             hide_pixel_tooltip: self.hide_pixel_tooltip,
             hide_column_types: self.hide_column_types,
             log: self.log.filter.clone(),
+        };
+        entries.push((SETTINGS_KEY.to_owned(), serde_json::to_string(&settings)));
+        let global = Global {
+            sections: self.sections,
             statistics: self.statistics.settings.clone(),
             recent_places: self.recent_places.clone(),
-            dark: self.theme,
             layout: Some(self.docking.stored(false)),
             window: self.persistence.window,
         };

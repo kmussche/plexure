@@ -616,7 +616,10 @@ def test_everything_is_as_it_was_after_a_restart(page: Page, tmp_path):
         assert errors == []
 
 
-def test_state_of_another_schema_version_is_discarded(page: Page, serve_script):
+@pytest.mark.parametrize("version", [1, 1000], ids=["older", "newer"])
+def test_another_schema_version_keeps_the_settings_only(
+    page: Page, serve_script, version: int
+):
     _, url = serve_script(nodebook("one"))
     canvas = canvas_of(page, url)
     expect(canvas).to_have_attribute("data-nodes", "1")
@@ -625,18 +628,44 @@ def test_state_of_another_schema_version_is_discarded(page: Page, serve_script):
     wait_saved(page, '"on_change":"reload"')
     expect(canvas_of(page, url)).to_have_attribute("data-on-change", "reload")
 
-    # As a newer Plexure would leave the database.
+    # As another Plexure would leave the database, with something of its own.
     page.goto(f"{url}/nope")
     page.evaluate(
-        """() => new Promise((resolve, reject) => {
-            const request = indexedDB.open("plexure", 1000);
-            request.onsuccess = () => { request.result.close(); resolve(); };
-            request.onerror = () => reject(request.error);
-        })"""
+        """version => new Promise((resolve, reject) => {
+            const wait = request => new Promise((done, failed) => {
+                request.onsuccess = () => done(request.result);
+                request.onerror = () => failed(request.error);
+            });
+            (async () => {
+                let db = await wait(indexedDB.open("plexure"));
+                const entries = () => db.transaction("entries", "readwrite").objectStore("entries");
+                const settings = await wait(entries().get("settings"));
+                db.close();
+                await wait(indexedDB.deleteDatabase("plexure"));
+                const request = indexedDB.open("plexure", version);
+                request.onupgradeneeded = () => request.result.createObjectStore("entries");
+                db = await wait(request);
+                await wait(entries().put(settings, "settings"));
+                await wait(entries().put("another-plexure", "marker"));
+                db.close();
+            })().then(resolve, reject);
+        })""",
+        version,
     )
     errors = open_app(page, url)
     canvas = page.locator("canvas#plexure_canvas")
-    expect(canvas).to_have_attribute("data-on-change", "ignore")
+    expect(canvas).to_have_attribute("data-on-change", "reload")
+    keys = page.evaluate(
+        """() => new Promise(resolve => {
+            const request = indexedDB.open("plexure");
+            request.onsuccess = () => {
+                const db = request.result;
+                const all = db.transaction("entries").objectStore("entries").getAllKeys();
+                all.onsuccess = () => { db.close(); resolve(all.result); };
+            };
+        })"""
+    )
+    assert "settings" in keys and "marker" not in keys
     assert errors == []
 
 

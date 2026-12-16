@@ -91,7 +91,7 @@ pub use plugin::{
 pub use progress::{Progress, Tracker};
 pub use protocol::{BrowserSources, Displayed, Event, Request};
 pub use recent::RecentValues;
-pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};
+pub use saved::{Restore, SCHEMA_VERSION, SETTINGS_KEY, SavedValue, file_key};
 pub use scopes::{
     DEFAULT_SCOPE, FIRST_SCOPE_CONTEXT, NO_MAIN, SavedScopes, Scope, ScopeId, ScopeTree,
 };

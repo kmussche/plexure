@@ -2,7 +2,7 @@
 //! key. What they mean is up to the UI. A UI writes through a [`BackgroundStore`],
 //! as writing waits for the disk (and for other processes writing).
 
-use plexure_core::SCHEMA_VERSION;
+use plexure_core::{SCHEMA_VERSION, SETTINGS_KEY};
 use plexure_ui::Store;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use std::collections::BTreeMap;
@@ -26,14 +26,22 @@ fn path_from(state_home: Option<OsString>, home: Option<OsString>) -> Option<Pat
     Some(base.join("plexure/state.sqlite3"))
 }
 
-/// Brings the database to the current schema, discarding everything it holds if
-/// it has another version.
+/// Brings the database to the current schema, discarding everything it holds but
+/// the settings if it has another version.
 fn prepare(connection: &mut Connection) -> rusqlite::Result<()> {
     // Another Plexure may be writing.
     connection.busy_timeout(Duration::from_secs(2))?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: u32 = transaction.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version != SCHEMA_VERSION {
+        // None where there is no such table or entry, or it is not text.
+        let settings: Option<String> = transaction
+            .query_row(
+                "SELECT value FROM entries WHERE key = ?1",
+                [SETTINGS_KEY],
+                |row| row.get(0),
+            )
+            .ok();
         let objects = transaction
             .prepare(
                 "SELECT type, name FROM sqlite_schema
@@ -48,6 +56,12 @@ fn prepare(connection: &mut Connection) -> rusqlite::Result<()> {
         transaction.execute_batch(
             "CREATE TABLE entries (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
         )?;
+        if let Some(settings) = settings {
+            transaction.execute(
+                "INSERT INTO entries (key, value) VALUES (?1, ?2)",
+                [SETTINGS_KEY, &settings],
+            )?;
+        }
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     transaction.commit()
@@ -253,7 +267,25 @@ mod tests {
     }
 
     #[test]
-    fn another_version_is_discarded_entirely() {
+    fn another_version_keeps_the_settings_and_nothing_else() {
+        let path = scratch("settings");
+        let settings = entry(SETTINGS_KEY, "{}");
+        StateDb::open(&path)
+            .unwrap()
+            .write(&[entry("a", "1"), settings.clone()]);
+        for version in [SCHEMA_VERSION + 1, 0] {
+            Connection::open(&path)
+                .unwrap()
+                .pragma_update(None, "user_version", version)
+                .unwrap();
+            assert_eq!(contents(&path), std::slice::from_ref(&settings));
+            StateDb::open(&path).unwrap().write(&[entry("a", "1")]);
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn another_version_without_settings_is_discarded_entirely() {
         let path = scratch("version");
         StateDb::open(&path).unwrap().write(&[entry("a", "1")]);
         for version in [SCHEMA_VERSION + 1, 0] {
