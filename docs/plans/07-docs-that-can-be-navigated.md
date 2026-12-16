@@ -22,3 +22,15 @@ UI tests of contents and search; `test_guide.py` still runs the examples.
 
 ## Docs
 The guide itself, spec "Help, documentation and licenses".
+
+## Done
+As planned. In detail:
+
+- `egui_commonmark` can mark matches with its `regex` feature (now on; it adds
+  `fancy-regex`), so matches are marked in the text.
+- Enter and Shift-Enter step through the matches, as a browser's find does, not through
+  the sections; the list shows the sections, with the current one selected, and a click
+  on one goes to its first match.
+- In the web UI `index.html` keeps the browser's search closed while the canvas says
+  `data-takes-find` (eframe does not let an app say so). Checked by hand in Chromium; there
+  is no Playwright test, as the page does not mirror where "Help" is.

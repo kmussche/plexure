@@ -1,8 +1,20 @@
 # Plexure reference
 
+## Idea
+
 Plexure turns a Python file into a compute graph: functions are nodes, and inputs that
 are not bound to a node become parameters you fill in. Nodes run as soon as their inputs
 are there.
+
+- A **node** is a function with `@plexure.node()`. Its type annotations say what it
+  takes and gives.
+- `@plexure.bind` connects an input to another node, or to a `Parameter` which several
+  nodes share. What is not bound is a parameter of its own.
+- Plexure computes what the values are there for, computes again what depends on a value
+  you change, and shows the results: text, tables, images, plots.
+
+The sections go from there: running a file, nodes and parameters, data types and their
+views, keeping results, and then the advanced features. The command line is last.
 
 ## Running
 
@@ -41,124 +53,100 @@ Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow, tifff
 `plexure[pydantic]`, `plexure[plot]` (matplotlib), `plexure[plotnine]`, `plexure[imgui]`
 (Dear ImGui Bundle, for views).
 
-## Command line
+### User interface
 
-A session which stays in the background lets you, or an AI agent, give parameters
-values and read results one command at a time. Nothing is shown in a window.
+- Control has four sections: Scopes (see below), Parameters (hover a name for its type, limits
+  and documentation), Nodes, a row per node, and Tabs, the result tabs in the colour of their
+  scope (click to bring one to the front, drag it onto a scope to move it). "↺ Reset" gives all parameters their defaults
+  again, or unsets them. "Parameter nodes" hides the rows of nodes returning a `Parameter`.
+  The ⚙ at the right of "Nodes" chooses what each row has besides the value: the button
+  showing the result, "Recompute", "Show/Clear stored results" and "Debug display" as
+  buttons (those not chosen are in the row's "…" menu), and icons for whether the node is
+  cached (⚡) or kept in the database (🗄), as it is in effect: not while debug display is on.
+  The choice is kept.
+- Runs lists what waits for confirmation, what is running and what has run, each with the
+  parameter values, the time it started and how long it took. Results found in the cache
+  or database are no runs. Hover a node to see which worker a run was sent to and for what
+  (the parameters, a scope or a tab). A run marked "lost" was not known to the worker, though it had
+  been sent to it: Plexure noticed and computed it again. It is not kept across restarts. The Statistics tab (📊, in the
+  View menu) adds up the runs per node: how many were done, failed or cancelled, and the last,
+  mean, median, minimum, maximum and total time of those which finished. It is a table like
+  those of data frames: click a header to sort, hide columns in the "Columns" menu, drag the
+  edge of a header to change a width, choose how durations are written in "Times"; click a
+  row to select its node; "Reset" starts counting again.
+- The toolbar's 🌙 switches between dark and light.
+- Click a node or parameter to select it; ⬅ and ➡ below the graph and below the output
+  table show what it depends on and what depends on it, with 🔗 also through the nodes
+  which define parameters. Drag boxes to rearrange the graph: where they are is kept, a reload only places what is new, and ⊞ below the graph lays it all out again (↺ shows all of it). Shift or Ctrl and a click adds a box to the selection or takes it out, Shift and a drag on empty space draws a band which selects the boxes it touches, Ctrl+A selects all and Escape or a click on empty space none; selected boxes are dragged together, and with two or more selected ⊞ (and "Reset layout of selected" in the right-click menu of a box) lays out only those. 🔓 locks the layout: dragging a box then pans the view instead of moving it. Hover an edge to see what
+  kind of relation it is and between what; click it to keep that shown. The header of a node
+  has marks for `cache=True` (⚡), `persist=True` (🗄) and `confirm=True` (✔), strong when the
+  result the node has now came from the cache or the database, and an eye (👁) when it has a result:
+  click it for a small preview of the result next to the node (a thumbnail of an image or plot, the
+  shape of a table, the text of a value), and again to close it.
+- The top right shows the memory used (hover for the parts) and the framerate.
+- When the web UI cannot reach its server, as while that restarts, the toolbar says
+  "OFFLINE" and what needs the server is disabled; what the page already shows can still be
+  looked at. It reconnects by itself.
+- Tables, images, plots and values have a ⛶ button (while the pointer is over them) and the
+  F key to fill the whole window; 🗕, F or Escape go back.
 
-```sh
-plexure start model.py          # import it and say what there is
-plexure set scale=2 fit.degree=3
-plexure show fit                # wait for it and print its result
-plexure status                  # parameters, nodes and how they are
-plexure stop
-```
+### Scopes
 
-### Working on a graph as an AI agent
+Scopes are named sets of parameter values in a tree, like directories: each sets some
+parameters and takes the others from the scope above it, then the default of the
+parameter. `Default` is made when a file is loaded and holds the values of the parameters
+until you make others. The scopes belong to the file's session, so the command line
+(`plexure scope`, `--scope PATH`) and every UI see the same ones, and they are kept with
+the file.
 
-1. `plexure sessions`: the user may have the file open in a UI already. Commands then
-   act on what they see, so say what you change.
-2. Else `plexure start FILE`. Read what it prints: the parameters, and how each node is.
-3. Edit the file and run `plexure status`: it is loaded again, and parameter values stay.
-4. `plexure set NAME=VALUE ...`, then `plexure show NODE` for each result you need. Open
-   the PNG file of an image or plot to look at it.
-5. When a node fails, `show` it for the traceback, and `plexure logs`.
-6. `plexure stop` once done with a session you started.
+- The Scopes section of Control (closed at first; its header names the scope shown) is the
+  tree of scopes. Click a scope to show it, drag it onto another scope to move it. The context
+  menu of a scope makes a new scope below it, renames it, moves it ("Move to…") or deletes
+  it (what was below it moves up; refused while a job uses it); "+ New scope" makes one at
+  the top. Which scope a UI shows is its own.
+- Each parameter says which of three things the scope shown does: take the value from above
+  (a parent scope, or the default), have no value, or set one. Dropdowns (choices, `bool`)
+  begin with "Unset" and "Use parent: X"; beside other fields a button opens a menu of the
+  three, and an inherited value is grayed, with where it comes from. The outputs show
+  the nodes with the scope's values; Recompute, Confirm and Run act there. Debug display is
+  turned on in a scope and holds below it.
+- Only what a scope shown or with open tabs needs is computed; results which do not depend
+  on what it sets are shared with the others.
 
-Do not use `plexure ui` or `plexure web` to compute: they run until closed.
+### Values per tab
 
-### Commands
+A table, image, plot or value tab is a leaf of the tree: it is made below the scope shown
+when you open it and stays there. It sets nothing at first, and shows its node with the
+values of its scope. It can fix parameter values for itself, to see a node with other values
+next to the others (the same plot for two `method`s, say):
 
-- `start FILE` also takes `--database`, `--data-storage`, `--max-runs N` (how many nodes
-  are computed at once, 2: see "Computation") and `--idle-timeout MINUTES` (240; 0 is
-  never): a session ends after that long without commands or runs. A file which fails to
-  import keeps its session, so fix it and go on.
-- `diagnose` prints what the session and its Python worker are doing: see "When a node
-  does not finish" under "Computation".
-- `set NAME=VALUE...` names parameters as `status` lists them, or as `node.input`. It
-  sets all at once, or nothing if a name or value is wrong. `--unset NAME` takes a
-  value away. It waits for what is computed and prints the status. The values go into
-  the scope `Default` (see `scope` below), or `--scope PATH`, made if it is missing,
-  where nothing is computed until something shows it.
-- Values are typed as in the UI: `true`/`false`, the names of enum members and choices,
-  flags separated by `|`.
-- `show NODE` prints the result of a node, or the traceback if it failed, and computes
-  lazy ones. Long results are shortened without `--full`.
-- `show NODE --with NAME=VALUE` (repeat it for more) computes the node with those
-  values instead of the session's, and prints the same. The session's values and
-  results do not change, and what does not depend on the values given is not computed
-  again. Use it to compare a few values without changing what the user sees.
-- `show NODE --scope PATH` computes it with the values of that scope, which has to be
-  there, and `--with` values are put below it.
-- `scope` lists the scopes of the file: named sets of values in a tree, like
-  directories (`Default`, `Default/tuning`, `Sweep`). A scope sets some parameters and
-  takes the others from the one above it, then from the default of the parameter.
-  `scope create PATH`, `scope rename PATH NAME`, `scope move PATH TO` (`/` is the top;
-  it then takes the values of its new parent) and `scope delete PATH` change the tree.
-  They are kept with the file, so a session started again has the values set before.
-- Of a data frame `show` prints rows: `--rows` (20), `--offset`, `--sort COLUMN` and
-  `--desc`.
-- An image or plot is written to a PNG file whose name `show` prints, or to
-  `--png FILE`; open it to see it. `--index` chooses one of a batch. `vmin`/`vmax` are
-  applied, overlays are not drawn.
-- Dicts, lists and the like are printed as text. `--tree` lists their parts, numbered,
-  and `--at 1.0` shows a part by those numbers, also a data frame or image inside.
-- `logs` prints what `logging` recorded (`--node`, `--level warning`, `--tail 50`),
-  `runs` the runs which ended, with their parameter values and duration, those
-  underway, and those still to start: queued for a place, or waiting for a node upstream.
-- `wait [NODE]` waits for a node or all. `reload` imports the file again; other commands
-  do that by themselves when the file changed, but not for modules it imports.
-- Waiting ends after `--timeout SECONDS` (60), and computing goes on.
-- `--json` prints the same as JSON (not `stop`).
-- `sessions` lists the sessions. A command is for the only one of a file below the
-  current directory, else name it with `--script FILE` or `--session ID`. `stop --all`
-  ends every one.
-- Exit codes: 0 done, 1 an error (also a file which fails to import), 2 wrong
-  arguments, 3 a node (for `set` and `wait`: any) failed or was cancelled, 4 `show` has no result (a parameter is
-  unset, or the node has to be confirmed), 5 still underway. `status` is 0 whatever the
-  nodes are like.
-- The session imports with the `$PLEXURE_PYTHON` and virtual environment it was started
-  with. What nodes print goes to the file `start` names.
-- A UI (`plexure ui` or `web`) takes the same commands: when one shows the file, they
-  are for it, and `start` starts nothing. What you set shows up there. A command never
-  switches the file a UI shows, `stop` never closes one, and a changed file is
-  loaded by the next command whatever its session settings say. A web server without a
-  browser holds nodes with parameters until one has opened the page or you `set` a
-  value; its `browser=True` nodes are computed in browsers, so not available here.
-- `plexure web --attach` has a session which is there serve the web UI as well, and
-  prints its address (`--port`, 8080; `--host`): watch an agent's session in a browser,
-  or the native UI and a browser on the same results. Name the session with `--script`
-  as `web --attach FILE`, or with `--session`. Both show one file, so choosing another
-  in either does so for both. `browser=True` nodes are then computed by the session, not
-  in the browser, and the server ends with the session.
-- `confirm NODE` confirms the call of a `@node(confirm=True)` node which the node
-  waits for. **An AI agent must ask the user first**: the confirmation is theirs to give.
-  An input which overrides parameters can ask for a call of its own, with other values:
-  confirm it by the same name, after the node's own if that waits too.
-- `cancel NODE` asks its run to stop (it needs an input annotated `Run` or `ShouldStop`), `resume NODE` runs it again,
-  `recompute NODE` computes it and what depends on it anew. `clear NODE` removes what is
-  stored of it and of what depends on it, in the database and in memory; what is shown
-  stays.
-- `status` says of a done node whether its result came from memory or the database
-  (`done (from the database): ...`), which branch each conditional input takes
-  (`in use: exact`), and why a `persist` node keeps nothing in the database.
-- `history NODE` prints the stored results of a `persist` node, with the options of
-  `show` for data frames. `annotations NODE` prints the records of the tables of
-  metadata its images have, for the current values; they cannot be changed from the
-  command line. `metadata` lists the tables of metadata of the file (and those in the
-  database which it has no use for), with their records and what is not saved, and why
-  one cannot be used; `metadata migrate NAME` and `metadata archive NAME` deal with one
-  whose model changed (see "Metadata").
-- `database` lists every table of the database of the file, with rows, the size of its
-  files and whether the file uses it; `database drop TABLE` deletes a table of results
-  the file does not use (see "Keeping results").
-- `job NODE NAME=VALUES...` computes nodes which keep results for every combination
-  of values, in the background (see "Jobs"); `job` lists them, `job --cancel ID`
-  ends one; `job run|pause|resume ID` runs a listed job again and pauses or resumes it
-  (a job the file declares is started so). Prefer it to many `show --with` for more
-  than a few values.
+- "📌 Values" in the bar at the top of the tab lists the parameters the result depends
+  on, with the same controls. Set one to fix it in this tab; the title says how many values
+  are fixed (`curves 📌1`) and hovering the tab lists them. What is not fixed follows the
+  scope the tab is below.
+- Right-click a tab to give it a title ("Title", then Enter; "Reset title" brings back the
+  node's name) or to move it below another scope ("Move to scope…"). With several scopes
+  the title says which one (`curves · tuning`) and the tab is tinted with the scope's
+  colour, shown as a dot in the path above the parameters.
+- "Duplicate tab" (🗐 in that bar, or right-click the tab) opens another tab of the same
+  node with the values in effect fixed, ready to be changed: one node, several tabs.
+  Closing a tab drops its values.
+- Recompute, Confirm and Run in the bar and selecting a row (it fixes what the row selects
+  in the tab) act with the values of the tab; what callbacks of an interactive plot set
+  goes to the scope the tab is below, so that it reaches all its tabs. Editing metadata
+  works in every tab (it edits the records of the key values the tab has); a tab shows what
+  the node displayed with its values if debug display is on in the scope it is below.
+- What does not depend on the values a tab fixes is not computed again for it. The values
+  are kept per file; one of a parameter which is gone is dropped (⚠ in the bar).
+- Drag tabs to dock them elsewhere. "View" shows and hides the panels and the file
+  browser, and resets the layout. The file browser stays left or right.
+- Values, node positions, the layout, open tabs and plot settings are remembered per
+  file, the theme
+  for all: for the native UI in `$XDG_STATE_HOME/plexure/` (`~/.local/state/plexure/`),
+  for the web UI in the browser, per address. Results are computed again, but for those in
+  the database (and its files).
 
-## Decorators
+## Nodes and parameters
 
 ### @node()
 
@@ -208,163 +196,6 @@ def total(items: list, factor: float, offset: float = 0.0) -> float:
 goes in the brackets. Above,
 `scale` has no value until you enter one, and `offset` is a parameter of `total` alone.
 
-### conditional(source, condition): one of several sources
-
-`@bind(x=conditional(...))` feeds an input from one source out of several, chosen by the
-value of a parameter. Only the source in use is computed, and the parameters that only
-the others have do not count: change one and nothing is computed again. In the list of
-parameters they are grayed.
-
-```python
-from typing import Literal
-from plexure import Parameter, bind, conditional, node
-
-method = Parameter[Literal["quick", "exact"]]("method")
-corrected = Parameter[bool]("corrected")
-
-@node()
-def quick(samples: int = 100) -> float:
-    return 3.0 + samples * 1e-3
-
-@node()
-def exact(samples: int = 100_000) -> float:
-    return 3.14159
-
-@node()
-def correction() -> float:
-    return 0.999
-
-@node()
-@bind(
-    estimate=conditional({"quick": quick, "exact": exact}, method),
-    factor=conditional(correction, corrected),
-)
-def pi(estimate: float, factor: float | None) -> float:
-    return estimate * (factor or 1.0)
-
-@node()
-@bind(estimate=conditional([quick, exact, 3.0]))
-def compared(estimate: float) -> float:
-    return abs(estimate - 3.14159)
-
-@node()
-def size() -> Literal["small", "large"]:
-    return "large"
-
-@node()
-@bind(estimate=conditional({"small": quick, "large": exact}, size))
-def by_size(estimate: float) -> float:
-    return estimate
-```
-
-The condition is a `Parameter`, a node returning one, or a node returning a `bool`, `int`,
-`str`, an enum or a `Literal` (not flags), as the second argument or `condition=`. A node
-which decides is computed first, and the branch is taken by its **result**, written as a
-parameter's value would be: `true`/`false`, a number, a string, the name of an enum member
-or the value of a `Literal`. What it depends on counts for the bound node, and what only
-the other branches have does not. The branch is not known until the node has run, so the
-bound node waits for it. There are three forms:
-
-- `conditional(source, flag)`: the source (a node or a `Parameter`) where the `bool`
-  parameter (or node) is true, and else `None`, or the default of the input. So the input is
-  annotated `T | None` or has a default, like `factor` above.
-- `conditional({key: source, ...}, which)`: the source of the key which is the value of
-  `which`. Keys are of the type of the parameter: `str`, `int`, `bool`, enum members or
-  `Literal` values. A source is a node, a `Parameter`, or a constant, which goes to the
-  function as it is. A value without a key gives `None` (or the default) if the input
-  allows it, and else the node fails saying so. For an enum, `Literal` or `bool`
-  parameter, keys which leave a value out are refused unless the input allows `None`.
-- `conditional([a, b, 3.0])`: the same, with the choice made by the user: the input
-  becomes a parameter (shown as `node.input`) with the names of the nodes and parameters
-  (and the values of constants) as its choices. The first is chosen at first. A dict
-  without a condition, `conditional({"quick one": quick, "exact one": exact})`, does the same
-  with the keys (as text) as the choices.
-
-A node which only branches take is computed when one of them takes it, or when you open
-a tab of its result or press "▶": like a lazy node, so is what only such nodes take. The
-bound node, which the other nodes depend on as usual, is not lazy.
-
-A `persist` node may have conditional inputs. A result is stored with the values of the
-parameters that counted for it, and the condition: the parameters of the branches which
-were not in use are empty in its row, so results of each choice are found again, also after a
-restart. Change the `version` when you change a constant of a `conditional`, which is not
-noticed.
-
-### transform(source, function): a property of a source
-
-`@bind(input=transform(source, function))` gives the input what `function` makes of what
-`source` gives, so that you need no node just to take a property, such as the number of
-rows of a data frame. The source is a node, a `Parameter` (or a node returning one),
-`query(node)` or `conditional(...)`; annotate the input with what the function returns.
-
-```python
-from plexure import Parameter, bind, node, transform
-
-threshold = Parameter[float]("threshold")
-
-@node()
-def readings(count: int = 5) -> list[float]:
-    return [0.5 * i for i in range(count)]
-
-@node()
-@bind(
-    count=transform(readings, len),
-    limit=transform(threshold, lambda t: round(t, 1)),
-)
-def summary(count: int, limit: float) -> str:
-    return f"{count} readings, limit {limit}"
-```
-
-The function runs in every run of the node, just before it is called, and its result is
-not cached by itself: keep it cheap, and make a node of anything that takes time. An input
-a conditional binding gives nothing (`None` or the default) is not transformed. If the
-function raises, the run fails with "the transform of input `name` failed" and the error.
-The graph view shows the input as `count: int · via len`, with the name of the function or
-the source of the lambda. A transform cannot take another transform (compose them in one
-function), a setter or the records of `query(Table)`. Changing the code of a transform of a
-`persist` node, like changing its bindings, makes its stored results no longer fit: press
-"Clear" or change the `version`.
-
-### override(node, **values): a node computed with other values
-
-`@bind(input=override(node, name=value, ...))` gives the input the result of `node` as if
-those parameters had these values, whatever the user set: to compare two settings of the
-same node, say, without copying it.
-
-```python
-from plexure import Parameter, bind, node, override
-
-method = Parameter[str]("method", choices=["fast", "exact"], default="fast")
-
-@node(cache=True)
-@bind(method=method)
-def series(method: str, terms: int = 100) -> float:
-    count = terms * 100 if method == "exact" else terms
-    return sum(1 / k**2 for k in range(1, count + 1))
-
-@node()
-@bind(exact=override(series, method="exact"), approximate=series)
-def error(exact: float, approximate: float) -> float:
-    return abs(exact - approximate)
-```
-
-A name is that of an explicit parameter, or `node.input` for an implicit one (as in
-`override(series, **{"series.terms": 1000})`), and it has to be one the node depends on;
-the value is one the parameter may have (of an enum or a `Literal` the member or its
-name; within its limits), else binding fails and says why. Through such an input the overridden parameters
-do not affect the node: above, `method` matters to `error` through `approximate` only, and
-`series.terms` through both. An override may choose the branch of a `conditional`
-upstream (its condition is a parameter like any other), but not set a parameter which a
-node deciding a branch, or defining a parameter, depends on.
-
-It is the same node with other values, not a copy: what is computed for them is shared.
-Set `method` to `"exact"` above and `series` is not computed again, and results kept with
-`cache` or `persist` are found by both ways. The graph view shows the input as
-`exact: float · method=exact` and `plexure show` as `exact=series with method=exact`.
-Changing what an input of a `persist` node overrides makes its stored results no longer
-fit, like changing its bindings. `override` combines with `transform`:
-`transform(override(series, method="exact"), round)`. Browser nodes cannot override.
-
 ### Parameter[type](name=None, ...): limits and choices
 
 ```python
@@ -392,6 +223,42 @@ def describe(n: int, title: str, kind: str, tolerance: float) -> str:
 - `default` is the value until one is entered; it goes before Python defaults.
 - `description` says what the parameter is for, see "Documentation of nodes, parameters
   and files". It goes with any type.
+
+### Parameter types
+
+Parameters can be:
+
+- `float`, `int`, `bool` and `str`;
+- `pathlib.Path`, with a file picker (see "Paths, recent values and searching");
+- `enum.Enum` and its subclasses, chosen from a dropdown;
+- `enum.Flag`, where any number of members can be ticked;
+- `typing.Literal[...]`.
+
+Other types cannot be entered: such an input is only usable if it has a default. `Optional`
+and other unions are not supported.
+
+```python
+import enum
+from typing import Literal
+from plexure import node
+
+class Colour(enum.Enum):
+    RED = 1
+    GREEN = 2
+
+class Access(enum.Flag):
+    READ = enum.auto()
+    WRITE = enum.auto()
+
+@node()
+def describe(
+    colour: Colour = Colour.RED,
+    access: Access = Access.READ,
+    case: Literal["lower", "upper"] = "lower",
+) -> str:
+    text = f"{colour.name} {access.name}"
+    return text.lower() if case == "lower" else text
+```
 
 ### Paths, recent values and searching
 
@@ -519,6 +386,97 @@ def shown(planes: list, picked: int | None) -> list:
   and used as soon as the node returns a `Parameter` again.
 - It cannot be the condition of a `conditional`.
 
+### Computation
+
+- A node runs when all its inputs have values; without parameters, right after loading.
+- Independent nodes run in parallel threads, but at most 2 at a time: the others wait,
+  what the tabs in front of you need first, then what else is in view, then the rest
+  (jobs last). A heavy graph, or a machine with more cores, wants another number:
+  "Runs at once" in the session settings (⚙), or `--max-runs N` on `plexure ui`, `web`,
+  `serve` and `start`. A run underway is never stopped to make room, and a stale one keeps
+  its place until it ends.
+- Enter or leaving a field commits a value. Every parameter can also be unset.
+- Changing a value reruns what depends on it. A run already underway is listed as stale
+  and its result is dropped; it is only stopped if the node can be cancelled (see "Long
+  computations").
+- Open tables, images, plots and values keep the previous result, with a spinner, until
+  the new one is there.
+- An exception is shown in place of the output (traceback on hover); downstream nodes do
+  not run.
+- A result not matching the return annotation gets a warning: the "…" of its row is shown
+  in the warning color, and its menu says why.
+- `print` goes to the terminal Plexure was started from.
+- `logging` records are shown in the Logging tab, filtered in its ⚙ popup by level and logger
+  (and by the node selected in the graph, with "upstream" also the nodes it depends on and
+  "this scope" for the runs the selected scope shows): all from `DEBUG` up of your own
+  code (the script and the modules in its directory), and of libraries what Python logs anyway. No set-up is needed, and your handlers are
+  left alone.
+
+```python
+import logging
+from plexure import node
+
+log = logging.getLogger(__name__)
+
+@node()
+def answer(question: float) -> float:
+    log.debug("thinking about %s", question)
+    return 42.0
+```
+
+## Data types and views
+
+### Outputs
+
+Outputs can be any type, and any value is passed to downstream nodes. Besides what a parameter
+can be (see "Parameter types"), these are shown:
+
+- `polars.DataFrame`: "Show table" (📋), sortable, with hideable columns and a menu for the
+  number format of float columns (decimals or scientific); columns are resized by dragging
+  the edge of their header (double click: fit to the contents; "Columns" has "Fit columns"
+  hides the row numbers and the column types);
+- numpy, torch and jax arrays of one or two axes: "Show table" too, a column of values or
+  a grid (see "Arrays as tables");
+- `PIL.Image.Image`, `plexure.Image`, and arrays with `@image`: "Show image" (🖼), with
+  zoom and pixel values;
+- `matplotlib.figure.Figure`, `plotnine.ggplot` and plotnine compositions: "Show plot" (📈);
+- `plexure.ext.imgui.ImGui`: "Show plot" too, a view drawn with Dear ImGui (see "ImGui views");
+- `dict`, `list`, `tuple`, named tuples, pydantic models and dataclasses: "Show value" (🔍),
+  a tree in which data frames, arrays, images and figures can be opened too.
+
+The annotation decides this. Other values are shown as text in the output table, with
+"Show text" (🗗) where it does not fit. Large data stays in the Python process, so size is no
+problem.
+
+```python
+from typing import NamedTuple
+
+import matplotlib.pyplot as plt
+import polars as pl
+from matplotlib.figure import Figure
+from plexure import bind, node
+
+class Summary(NamedTuple):
+    mean: float
+    maximum: int
+
+@node()
+def table(rows: int = 1000) -> pl.DataFrame:
+    return pl.DataFrame({"n": range(rows)}).with_columns(square=pl.col("n") ** 2)
+
+@node()
+@bind(frame=table)
+def summary(frame: pl.DataFrame) -> Summary:
+    return Summary(frame["n"].mean(), frame["square"].max())  # pyright: ignore[reportArgumentType]
+
+@node()
+@bind(frame=table)
+def plot(frame: pl.DataFrame) -> Figure:
+    fig, axes = plt.subplots()
+    axes.plot(frame["n"], frame["square"])
+    return fig
+```
+
 ### Dates and times in tables
 
 Columns of dates, times, datetimes (with or without a time zone) and durations, and numpy
@@ -626,120 +584,235 @@ def frame() -> Image:
   takes it too. `persist` cannot store it, and it cannot be sent to browser nodes.
 - `@image(overlay=...)` also works for nodes returning PIL images, without `dims`.
 
-### Metadata: what the user enters about what a node shows
+### Plots
 
-`@metadata` declares a table of what the user enters, as the fields of a `dataclass` or
-`pydantic.BaseModel`: a class label of an image, a rectangle drawn on it with a verdict,
-a rating of one experiment. The table is kept in the database by the values of some
-parameters, `keys`. `@image(annotate=...)` lets the user fill it in on the images of a
-node, and `query(...)` gives what was saved to other nodes (see "query: what the database
-has").
+Return a matplotlib figure or a plotnine plot, annotated as such:
 
 ```python
-import dataclasses
-import enum
-import numpy as np
-import polars as pl
-from plexure import Parameter, Rectangle, bind, image, metadata, node, query
-
-framenr = Parameter[int]("framenr", min=0, max=9, default=0)
-
-class Kind(enum.Enum):
-    BLOB = 1
-    SCRATCH = 2
-
-@metadata(keys=[framenr], many=True)
-@dataclasses.dataclass
-class Defect:
-    where: Rectangle
-    kind: Kind = Kind.BLOB
-    comment: str = ""
-
-@metadata(keys=[framenr])
-@dataclasses.dataclass
-class Verdict:
-    ok: bool = True
-    remark: str = ""
+import pandas as pd
+from plexure import node
+from plotnine import aes, geom_line, geom_point, ggplot, labs
 
 @node()
-@image("HxW", annotate=[Defect, Verdict])
-@bind(framenr=framenr)
-def frame(framenr: int, brightness: int = 40) -> np.ndarray:
-    return np.full((64, 64), brightness + framenr, np.uint8)
-
-@node()
-@bind(defects=query(Defect), verdict=query(Verdict))
-def summary(defects: list[Defect], verdict: Verdict | None) -> str:
-    ok = verdict is None or verdict.ok
-    return f"{len(defects)} defects, {'ok' if ok else 'rejected'}"
-
-@node()
-@bind(defects=query(Defect, all=True))
-def per_frame(defects: pl.DataFrame) -> pl.DataFrame:
-    return defects.group_by("framenr").len()
+def squares(count: int = 20) -> ggplot:
+    data = pd.DataFrame({"n": range(count), "square": [n * n for n in range(count)]})
+    return ggplot(data, aes("n", "square")) + geom_line() + geom_point() + labs(title="n²")
 ```
 
-- **The model.** Its fields are `float`, `int`, `bool`, `str`, enums, flags and `Literal`s,
-  and at most one of `Rectangle`, `Point(x, y)` and `Polygon(points)` (at least three
-  `(x, y)` corners, closed; all with a `label` and a `color`, and as overlays too): where on
-  the image a record is. Without one, a record is about the whole image. Fields get widgets;
-  `Optional` is not supported, and the UI does not know pydantic's constraints: a value
-  they refuse fails the node using it. A field without a default starts as `0`, `False`,
-  `""`, the first choice or no flags.
-- **`keys`** are `Parameter`s with a name, or nodes returning one (defined before the
-  class; the records follow the value the node gives), which have to be upstream of every node which
-  edits the table. A table without them (`keys=[]`) is one for all values. The key columns
-  are not fields of the model.
-- **`many`.** With `many=True` there can be any number of records for the same values of
-  the keys (and, for a batch, the same image), else one: a form instead of a list, which
-  the node gets as `Verdict | None`.
-- **Editing.** The tab of the images has a tool for each table, "✋ Pan", and at the side
-  a list of the records of the image (each as `str()` of it says), with one form under it:
-  of the selected record, or of a new one of the chosen tool (its label and fields, which
-  are kept for the next one; "Add" for a table without a shape). Rectangles: drag to draw
-  one, or to move or resize one. Points: click to add, drag to move. Polygons: click the
-  corners, close with Enter, a double click or a click on the first corner; drag a
-  corner, or the middle of an edge to add one; Shift+click removes a corner. Ctrl starts a
-  new shape within another. Delete removes the selected one, arrows move it (Shift: by 10
-  pixels), "✋ Pan" (or dragging with another button) pans. With one record per image,
-  drawing again changes it.
-- **Save.** Nothing is kept for others until the user saves: 💾 "Save" (Ctrl+S) makes the
-  changes, of all values of the keys, records; "Revert" drops them. What is not saved is in
-  the database too, apart from the records, so that it is there after a restart: it is
-  marked in the list and counted next to the buttons. Ctrl+Z and Ctrl+Shift+Z undo and
-  redo what is not saved. A change does not make nodes compute again until it is saved.
-- **Reading.** `query(Defect)` gives the saved records of the current values of the keys
-  (which become parameters of the node querying it), as `list[Defect]`, for a batch (`B`
-  in `dims`) `list[list[Defect]]`, `Verdict | None` for `many=False`, or a data frame:
-  a column per key, `index` for a batch, a struct column named after the shape (`x`, `y`,
-  `w`, `h`, `label`, `color` for a rectangle; `x`, `y` and `label`, `color` for a point; `points`,
-  `label` and `color` for a polygon), then the other fields, choices by name. With
-  `all=True` (data frames only) it gives the records of all values and no parameters.
-  The node using it neither waits for the node editing the table nor gets its result; it runs
-  again when what it is given changes. With `cache=True` (see "Keeping results") every save leaves one more result
-  of it in memory: give it a `cache_size`.
-- **Annotating with the help of nodes.** The node which edits a table can read it too, and
-  take from nodes which do. That is how to have a node propose what the user then
-  confirms: return the proposals as overlays (`Image.overlays`), instances of the table's
-  class included. They are drawn dashed and listed at the side as `str()` of each says, so
-  give the class a `__str__`. The user selects one, in the list or on the image, and
-  "Copy" makes a record of it, to change and save; the overlay stays, so there is no need
-  to leave out what was copied (see `examples/proposals.py`). What is not saved is told
-  apart: new records `+`, changed ones `~`, removed ones `×` (crossed out until saved).
-- **Kept** in the database of the script (see "Keeping results"; no `persist` or `version`
-  is needed), in tables of their own named after the script and the class, with a format
-  of their own. 🗑 "Clear stored results" and a new `version` leave them alone. Renaming the
-  class leaves its records in the database, unused: `plexure metadata` lists such tables.
-- **A changed model.** Plexure does not change what it kept for another model. If the
-  fields, keys, `many` or the shape of a class are not those the records were made for, that
-  table cannot be used (its editor and what queries it say so; nothing else is affected)
-  and nothing is lost. Restore the model, or: `plexure metadata migrate Defect` adds new
-  fields to the table (the records have their defaults), `plexure metadata archive Defect`
-  puts the old records aside, in tables with `@archived@` and the time in their names, to
-  start anew.
-- Not for browser nodes.
+A composition of plotnine plots (`p1 | p2` beside, `p1 / p2` stacked) is returned the same
+way, annotated `plotnine.composition.Compose`, and shown like a plot:
 
-## Keeping results
+```python
+import pandas as pd
+from plexure import node
+from plotnine import aes, geom_histogram, geom_point, ggplot
+from plotnine.composition import Compose
+
+@node()
+def overview(count: int = 50) -> Compose:
+    data = pd.DataFrame({"x": range(count), "y": [n % 7 for n in range(count)]})
+    scatter = ggplot(data, aes("x", "y")) + geom_point()
+    histogram = ggplot(data, aes("y")) + geom_histogram()
+    return scatter | histogram
+```
+
+plotnine needs pyarrow to plot Polars data frames.
+
+#### @plot(backend=None, resolution=None, interactive=None)
+
+Chooses how the plots a node returns are shown, also those inside a dict, list, tuple or
+model. It goes below `@node()`. Plots are interactive by default (see "Interactive
+plots"); `interactive=False` shows a picture instead, which these describe (giving one
+also makes it a picture). It zooms and pans, but unlike an image has no pixel tooltip:
+
+- `backend`: `"agg"` (pixels, the default) or `"svg"`, which stays sharp at any zoom.
+- `resolution`, for agg: `"figure"` (the figure's size at twice its dpi, the default),
+  `"area"` (the size of the tab, laid out again when resized) or `(width, height)` in
+  pixels, 50 to 8192.
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
+from plexure import node, plot
+
+@node()
+@plot(resolution=(800, 600))
+def parabola(count: int = 50) -> Figure:
+    fig, axes = plt.subplots()
+    axes.plot([n * n for n in range(count)])
+    return fig
+```
+
+- Nodes annotated to return plots run one at a time, so they can use `pyplot`; other
+  nodes should not. `plt.show()` does nothing.
+- The bar of a plot's tab can switch "Interactive" off and choose the backend and size,
+  kept per plot; "↺" goes back to what `@plot` says.
+- In dark mode matplotlib figures use `dark_background` colours on top of your settings,
+  and plotnine plots a dark theme on top of `theme_set`; a `+ theme_bw()` or other
+  complete theme in a node wins. Switching runs those nodes again.
+
+#### Interactive plots
+
+In an interactive plot you can pan (✋), zoom (🔍, or the wheel) and rotate 3D plots, and
+the figure's callbacks, widgets and animations work. Use `@plot(interactive=False)` for
+plots which are slow to draw, as pictures zoom smoothly, or when the figure's own size
+matters.
+
+```python
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.figure import Figure
+from matplotlib.widgets import Slider
+from plexure import node
+
+@node()
+def wave() -> Figure:
+    x = np.linspace(0, 10, 500)
+    figure, axes = plt.subplots()
+    figure.subplots_adjust(bottom=0.2)
+    (line,) = axes.plot(x, np.sin(x))
+    frequency = Slider(figure.add_axes((0.2, 0.05, 0.6, 0.05)), "frequency", 0.1, 5, valinit=1)
+
+    def draw(value):
+        line.set_ydata(np.sin(value * x))
+        figure.canvas.draw_idle()
+
+    frequency.on_changed(draw)
+    # Keep widgets and animations referred to.
+    figure.frequency = frequency  # pyright: ignore[reportAttributeAccessIssue]
+    return figure
+```
+
+- The bar of the tab has "Layout" (as drawn, tight, constrained; not for plotnine) and
+  "Aspect" (as drawn, equal, equal filling the area, free), which override the figure's
+  for that tab only: with "Equal, filling the area" an `imshow` in a wide tab uses the
+  whole width and shows more of the x range. Pictures never take them.
+- Call `figure.canvas.draw_idle()` after changing the figure in a callback.
+- Animate with `FuncAnimation` (keep it, e.g. `figure.animation = ...`); `blit=True` is
+  much faster. Make the figure with `pyplot`.
+- Interaction changes the figure the node returned, which downstream nodes also get.
+- Computing the node again starts over.
+- Make nodes `browser=True` for interaction without a server round trip in the web UI.
+
+### ImGui views
+
+A node can return a view made with [Dear ImGui](https://github.com/pthom/imgui_bundle):
+buttons, sliders, tables, ImPlot plots, ImmVision images, and the rest of
+`imgui_bundle`. It comes with `plexure[imgui]` (which needs numpy). Annotate the node
+`-> ImGui` and return `ImGui(draw)` (`from plexure.ext.imgui import ImGui`), where `draw()` makes the widgets of
+one frame. It runs in the Python process, with no window of its own: Plexure shows what
+it draws in a tab like that of a plot ("Show plot", 📈).
+
+```python
+import numpy as np
+from imgui_bundle import imgui, implot
+import plexure
+from plexure import Parameter, SetValue, bind, node, setter
+from plexure.ext.imgui import ImGui
+
+frequency = Parameter[float]("frequency", min=0.5, max=10.0, default=2.0)
+
+@node()
+@bind(value=frequency, set_frequency=setter(frequency))
+def controls(value: float, set_frequency: SetValue[float]) -> ImGui:
+    def draw() -> None:
+        changed, moved = imgui.slider_float("frequency", value, 0.5, 10.0)
+        if changed:
+            set_frequency(moved)
+        if imgui.button("double"):
+            set_frequency(min(value * 2, 10.0))
+
+    return ImGui(draw)
+
+@node()
+@bind(hertz=frequency)
+def wave(hertz: float) -> ImGui:
+    t = np.linspace(0, 1, 500)
+    y = np.sin(2 * np.pi * hertz * t)
+
+    def draw() -> None:
+        if implot.begin_plot("signal", (-1, -1)):
+            implot.plot_line("sine", t, y)
+            implot.end_plot()
+
+    return ImGui(draw)
+```
+
+- `draw` is called whenever the user does something with the view. With
+  `ImGui(draw, fps=30)` it is also called that often while the tab is open, for
+  what moves on its own (`imgui.get_time()` is the time).
+- Keep the node stateless: `draw` is replaced whenever the node runs again, so what
+  should last goes into parameters. What Dear ImGui itself keeps (where windows are,
+  which headers are open, a slider being dragged) is kept per node, also across runs.
+- Inputs bound with `setter` (see "setter(parameter)") work in `draw`. Unlike other nodes, a view may
+  set parameters it uses itself, so that its widgets can show the value they set;
+  `controls` above does. That setter does not make the view wait for the parameter's
+  node.
+- What `draw` raises is shown above the view, which goes on.
+- ImmVision (and anything else which makes OpenGL textures of its own) needs OpenGL, which
+  Plexure makes without a window through EGL: on Linux with the system's `libEGL`,
+  `libGL` and a driver (Mesa renders in software). Without it such widgets raise an
+  error; other widgets work.
+- Not (yet) supported: browser nodes, views inside dicts or lists, `plexure show` of a
+  view, mouse cursor shapes, the clipboard, and modifier keys other than Ctrl.
+- Builds of Plexure made without the cargo feature `imgui` (on by default) cannot show
+  these views: such a node is an ordinary node whose value is not shown.
+- See `examples/imgui_views.py`.
+
+### GStreamer pipelines
+
+A node can return a [GStreamer](https://gstreamer.freedesktop.org/) pipeline, which Plexure
+draws and lets you control: the elements with their pads, the links with what was
+negotiated, play, pause and stop, the messages of the bus, and the properties of an
+element, which you can change while it plays. Video is not played in plexure: sinks such as
+`autovideosink` open their own windows on the machine running the script. GStreamer and
+PyGObject are optional, and come from nix (the `plexure` package), not from PyPI. Annotate the
+node `-> Gst.Pipeline` (with `gi.repository.Gst`), or return a description as
+`gst-launch-1.0` takes it and decorate the node with `@gstreamer.pipeline()` (below `@node()`,
+`from plexure.ext import gstreamer`); what is bound to such a node gets the description.
+
+```python
+import plexure
+from plexure.ext import gstreamer
+
+pattern = plexure.Parameter[str]("pattern", choices=["smpte", "ball", "snow"], default="smpte")
+
+@plexure.node()
+@plexure.bind(pattern=pattern)
+@gstreamer.pipeline()
+def video(pattern: str) -> str:
+    return (
+        f"videotestsrc pattern={pattern} is-live=true "
+        "! video/x-raw,width=320,height=240 ! videoconvert ! fakesink name=out sync=true"
+    )
+```
+
+- Press the pipeline button of the node for its tab, then play. Clicking an element lists its
+  pads and writable properties; clicking the caps of a link, or "View" at a pad, shows what
+  passes there (raw video as a picture, live or frozen, and the metadata of the buffer).
+  Nothing is asked of a pipeline whose tab or row is not in view.
+- When something is wrong, the tab says what and where, without you reading logs. A link
+  which cannot be negotiated is red, with the fields in which both sides differ and what may
+  be missing (`videoconvert`, `audioresample`, a decoder...). A change of state which hangs lists the
+  elements which have not arrived. Errors and warnings of the bus are listed with their
+  element. Pads which lead nowhere are warned of before you play.
+- A description which cannot be parsed is a warning, not a failure: what could be built of it
+  is shown, with findings (a misspelled element or property with what you may have meant, a
+  value which is refused with what it takes).
+- Computing the node again stops its pipeline and puts the new one into the state you last
+  chose, so changing a parameter keeps it playing; properties set in the tab are lost.
+- The Pipelines panel (View menu) lists the pipelines of all files of the session, also of
+  those not shown, with buttons for their state.
+- `plexure show NODE` prints a pipeline as text, with the same checks; `-o element=PATH` adds
+  an element's pads and properties and `-o play=SECONDS` plays it first.
+- Plexure reads the bus itself, so your code cannot rely on getting messages from it, and
+  callbacks which need a GLib main loop are not called. Browser nodes cannot return pipelines.
+- Not (yet) supported: showing video as it plays, seeking, and pipelines inside dicts or lists.
+- See `examples/pipelines.py`.
+
+## Keeping results and jobs
+
+### Cache and database
 
 A node's result is kept until a parameter it depends on changes (or the file is
 reloaded). With `@node(cache=True)` every result is kept in memory, by the values of all
@@ -1045,11 +1118,170 @@ of unusual modes or of several frames, and classes defined inside functions. Of 
 images, EXIF and other `info` besides transparency is not kept; a value used twice
 inside a structured value comes back twice. Nothing is pickled.
 
-## Selecting
+## Advanced
+
+### conditional(source, condition): one of several sources
+
+`@bind(x=conditional(...))` feeds an input from one source out of several, chosen by the
+value of a parameter. Only the source in use is computed, and the parameters that only
+the others have do not count: change one and nothing is computed again. In the list of
+parameters they are grayed.
+
+```python
+from typing import Literal
+from plexure import Parameter, bind, conditional, node
+
+method = Parameter[Literal["quick", "exact"]]("method")
+corrected = Parameter[bool]("corrected")
+
+@node()
+def quick(samples: int = 100) -> float:
+    return 3.0 + samples * 1e-3
+
+@node()
+def exact(samples: int = 100_000) -> float:
+    return 3.14159
+
+@node()
+def correction() -> float:
+    return 0.999
+
+@node()
+@bind(
+    estimate=conditional({"quick": quick, "exact": exact}, method),
+    factor=conditional(correction, corrected),
+)
+def pi(estimate: float, factor: float | None) -> float:
+    return estimate * (factor or 1.0)
+
+@node()
+@bind(estimate=conditional([quick, exact, 3.0]))
+def compared(estimate: float) -> float:
+    return abs(estimate - 3.14159)
+
+@node()
+def size() -> Literal["small", "large"]:
+    return "large"
+
+@node()
+@bind(estimate=conditional({"small": quick, "large": exact}, size))
+def by_size(estimate: float) -> float:
+    return estimate
+```
+
+The condition is a `Parameter`, a node returning one, or a node returning a `bool`, `int`,
+`str`, an enum or a `Literal` (not flags), as the second argument or `condition=`. A node
+which decides is computed first, and the branch is taken by its **result**, written as a
+parameter's value would be: `true`/`false`, a number, a string, the name of an enum member
+or the value of a `Literal`. What it depends on counts for the bound node, and what only
+the other branches have does not. The branch is not known until the node has run, so the
+bound node waits for it. There are three forms:
+
+- `conditional(source, flag)`: the source (a node or a `Parameter`) where the `bool`
+  parameter (or node) is true, and else `None`, or the default of the input. So the input is
+  annotated `T | None` or has a default, like `factor` above.
+- `conditional({key: source, ...}, which)`: the source of the key which is the value of
+  `which`. Keys are of the type of the parameter: `str`, `int`, `bool`, enum members or
+  `Literal` values. A source is a node, a `Parameter`, or a constant, which goes to the
+  function as it is. A value without a key gives `None` (or the default) if the input
+  allows it, and else the node fails saying so. For an enum, `Literal` or `bool`
+  parameter, keys which leave a value out are refused unless the input allows `None`.
+- `conditional([a, b, 3.0])`: the same, with the choice made by the user: the input
+  becomes a parameter (shown as `node.input`) with the names of the nodes and parameters
+  (and the values of constants) as its choices. The first is chosen at first. A dict
+  without a condition, `conditional({"quick one": quick, "exact one": exact})`, does the same
+  with the keys (as text) as the choices.
+
+A node which only branches take is computed when one of them takes it, or when you open
+a tab of its result or press "▶": like a lazy node, so is what only such nodes take. The
+bound node, which the other nodes depend on as usual, is not lazy.
+
+A `persist` node may have conditional inputs. A result is stored with the values of the
+parameters that counted for it, and the condition: the parameters of the branches which
+were not in use are empty in its row, so results of each choice are found again, also after a
+restart. Change the `version` when you change a constant of a `conditional`, which is not
+noticed.
+
+### transform(source, function): a property of a source
+
+`@bind(input=transform(source, function))` gives the input what `function` makes of what
+`source` gives, so that you need no node just to take a property, such as the number of
+rows of a data frame. The source is a node, a `Parameter` (or a node returning one),
+`query(node)` or `conditional(...)`; annotate the input with what the function returns.
+
+```python
+from plexure import Parameter, bind, node, transform
+
+threshold = Parameter[float]("threshold")
+
+@node()
+def readings(count: int = 5) -> list[float]:
+    return [0.5 * i for i in range(count)]
+
+@node()
+@bind(
+    count=transform(readings, len),
+    limit=transform(threshold, lambda t: round(t, 1)),
+)
+def summary(count: int, limit: float) -> str:
+    return f"{count} readings, limit {limit}"
+```
+
+The function runs in every run of the node, just before it is called, and its result is
+not cached by itself: keep it cheap, and make a node of anything that takes time. An input
+a conditional binding gives nothing (`None` or the default) is not transformed. If the
+function raises, the run fails with "the transform of input `name` failed" and the error.
+The graph view shows the input as `count: int · via len`, with the name of the function or
+the source of the lambda. A transform cannot take another transform (compose them in one
+function), a setter or the records of `query(Table)`. Changing the code of a transform of a
+`persist` node, like changing its bindings, makes its stored results no longer fit: press
+"Clear" or change the `version`.
+
+### override(node, **values): a node computed with other values
+
+`@bind(input=override(node, name=value, ...))` gives the input the result of `node` as if
+those parameters had these values, whatever the user set: to compare two settings of the
+same node, say, without copying it.
+
+```python
+from plexure import Parameter, bind, node, override
+
+method = Parameter[str]("method", choices=["fast", "exact"], default="fast")
+
+@node(cache=True)
+@bind(method=method)
+def series(method: str, terms: int = 100) -> float:
+    count = terms * 100 if method == "exact" else terms
+    return sum(1 / k**2 for k in range(1, count + 1))
+
+@node()
+@bind(exact=override(series, method="exact"), approximate=series)
+def error(exact: float, approximate: float) -> float:
+    return abs(exact - approximate)
+```
+
+A name is that of an explicit parameter, or `node.input` for an implicit one (as in
+`override(series, **{"series.terms": 1000})`), and it has to be one the node depends on;
+the value is one the parameter may have (of an enum or a `Literal` the member or its
+name; within its limits), else binding fails and says why. Through such an input the overridden parameters
+do not affect the node: above, `method` matters to `error` through `approximate` only, and
+`series.terms` through both. An override may choose the branch of a `conditional`
+upstream (its condition is a parameter like any other), but not set a parameter which a
+node deciding a branch, or defining a parameter, depends on.
+
+It is the same node with other values, not a copy: what is computed for them is shared.
+Set `method` to `"exact"` above and `series` is not computed again, and results kept with
+`cache` or `persist` are found by both ways. The graph view shows the input as
+`exact: float · method=exact` and `plexure show` as `exact=series with method=exact`.
+Changing what an input of a `persist` node overrides makes its stored results no longer
+fit, like changing its bindings. `override` combines with `transform`:
+`transform(override(series, method="exact"), round)`. Browser nodes cannot override.
+
+### Selecting
 
 Instead of typing a value, the user can select it.
 
-### @select(column=parameter): rows of data frames
+#### @select(column=parameter): rows of data frames
 
 Clicking a row of the node's table sets each parameter to the row's value in that
 column. It goes below `@node()`.
@@ -1083,7 +1315,7 @@ def detail(which: int) -> str:
   lacking a column, or with one of a type which does not fit, cannot be selected in; for a
   returned data frame the node warns about it.
 
-### Selecting stored results
+#### Selecting stored results
 
 The table of stored results (💾) of a `persist` node can be clicked too, without anything in
 Python: a row restores the parameters it was computed with, explicit and implicit ones,
@@ -1110,7 +1342,7 @@ def experiment(r: float, steps: int = 100) -> float:
 - For other rows or columns than the table's, bind a node to `query(experiment)` and use
   `@select` there.
 
-### setter(parameter): plots and your own callbacks
+#### setter(parameter): plots and your own callbacks
 
 `@bind(choose=setter(parameter))` gives the input a function which sets the parameter
 (annotate it `plexure.SetValue[type]`).
@@ -1149,377 +1381,120 @@ def detail(which: int) -> str:
 - Not with `persist`, `browser=True` or `@plot(interactive=False)`.
 - Calling the function of the node yourself, pass any function.
 
-## Nodes in the browser
+### Metadata: what the user enters about what a node shows
 
-With `@node(browser=True)` the web UI computes the node in the browser, with Pyodide:
-for quick filtering and plotting of what the server computed. The native UI ignores it.
-Get Pyodide, which Plexure does not distribute, once (the nix package includes it):
-
-```sh
-plexure pyodide fetch    # from Pyodide's distribution on jsDelivr
-```
-
-It is checked against pinned hashes and kept in `~/.cache/plexure/pyodide`
-(`$XDG_CACHE_HOME`); after that no internet access is needed. This does not use the
-index settings of pip or uv: choose a mirror with `--url` or `PLEXURE_PYODIDE_URL`. To
-download yourself (such as on another machine), `plexure pyodide fetch --show-urls` prints the links;
-put the files into one directory and run `plexure pyodide fetch --from DIRECTORY`. There
-you may leave out packages your scripts do not import (you are warned; keep the other
-files, and what a package depends on), and use other versions of Pyodide or its packages: you are warned about those which
-are not semver compatible with the pinned ones (or built for another ABI), but they are
-taken. They may not work. Fetch
-again after upgrading Plexure. Restart or press "Reload" after fetching.
+`@metadata` declares a table of what the user enters, as the fields of a `dataclass` or
+`pydantic.BaseModel`: a class label of an image, a rectangle drawn on it with a verdict,
+a rating of one experiment. The table is kept in the database by the values of some
+parameters, `keys`. `@image(annotate=...)` lets the user fill it in on the images of a
+node, and `query(...)` gives what was saved to other nodes (see "query: what the database
+has").
 
 ```python
-from plexure import bind, node
-
-@node()
-def squares(count: int = 1000) -> list:
-    return [n * n for n in range(count)]
-
-@node(browser=True)
-@bind(values=squares)
-def large(values: list, least: int = 100) -> int:
-    return sum(value >= least for value in values)
-```
-
-- Only browser nodes can be bound to a browser node. They cannot be shown by a plugin
-  (such as `plexure.ext.imgui.ImGui`) or set parameters (`select`, `setter`).
-- The browser imports the whole file, and the modules it imported from its directory, so
-  anyone who can open the page can read them. Import what only the server has (such as
-  torch) inside the functions using it. There are no data files in the browser.
-- Available there: NumPy, Pillow, Polars 1.33, pydantic and matplotlib; not plotnine.
-- Inputs from other nodes can be: `None`, numbers, `bool`, `str`, `bytes`, lists, tuples,
-  dicts, enums, named tuples, pydantic models, NumPy arrays, Polars data frames and PIL
-  images, up to 256 MiB.
-- Each browser tab computes these nodes itself, one at a time. `print` goes to the
-  browser console.
-- The graph marks them with the Pyodide logo.
-- The session settings (⚙) choose for all tabs: Pyodide off (the server computes these
-  nodes like any other), one worker (default) or two. Reloading restarts Python in the
-  browser; the second, spare worker makes that quick, for a few hundred MB more memory
-  per browser tab.
-- In the browser, Polars cannot export filtered or sorted string columns with
-  `compat_level=pl.CompatLevel.oldest()`.
-
-## Types
-
-Parameters can be:
-
-- `float`, `int`, `bool` and `str`;
-- `pathlib.Path`, with a file picker (see "Paths, recent values and searching");
-- `enum.Enum` and its subclasses, chosen from a dropdown;
-- `enum.Flag`, where any number of members can be ticked;
-- `typing.Literal[...]`.
-
-Other types cannot be entered: such an input is only usable if it has a default. `Optional`
-and other unions are not supported.
-
-```python
+import dataclasses
 import enum
-from typing import Literal
-from plexure import node
-
-class Colour(enum.Enum):
-    RED = 1
-    GREEN = 2
-
-class Access(enum.Flag):
-    READ = enum.auto()
-    WRITE = enum.auto()
-
-@node()
-def describe(
-    colour: Colour = Colour.RED,
-    access: Access = Access.READ,
-    case: Literal["lower", "upper"] = "lower",
-) -> str:
-    text = f"{colour.name} {access.name}"
-    return text.lower() if case == "lower" else text
-```
-
-Outputs can be any type, and any value is passed to downstream nodes. Besides the types
-above, these are shown:
-
-- `polars.DataFrame`: "Show table" (📋), sortable, with hideable columns and a menu for the
-  number format of float columns (decimals or scientific); columns are resized by dragging
-  the edge of their header (double click: fit to the contents; "Columns" has "Fit columns"
-  hides the row numbers and the column types);
-- numpy, torch and jax arrays of one or two axes: "Show table" too, a column of values or
-  a grid (see "Arrays as tables");
-- `PIL.Image.Image`, `plexure.Image`, and arrays with `@image`: "Show image" (🖼), with
-  zoom and pixel values;
-- `matplotlib.figure.Figure`, `plotnine.ggplot` and plotnine compositions: "Show plot" (📈);
-- `plexure.ext.imgui.ImGui`: "Show plot" too, a view drawn with Dear ImGui (see "ImGui views");
-- `dict`, `list`, `tuple`, named tuples, pydantic models and dataclasses: "Show value" (🔍),
-  a tree in which data frames, arrays, images and figures can be opened too.
-
-The annotation decides this. Other values are shown as text in the output table, with
-"Show text" (🗗) where it does not fit. Large data stays in the Python process, so size is no
-problem.
-
-```python
-from typing import NamedTuple
-
-import matplotlib.pyplot as plt
+import numpy as np
 import polars as pl
-from matplotlib.figure import Figure
-from plexure import bind, node
+from plexure import Parameter, Rectangle, bind, image, metadata, node, query
 
-class Summary(NamedTuple):
-    mean: float
-    maximum: int
+framenr = Parameter[int]("framenr", min=0, max=9, default=0)
+
+class Kind(enum.Enum):
+    BLOB = 1
+    SCRATCH = 2
+
+@metadata(keys=[framenr], many=True)
+@dataclasses.dataclass
+class Defect:
+    where: Rectangle
+    kind: Kind = Kind.BLOB
+    comment: str = ""
+
+@metadata(keys=[framenr])
+@dataclasses.dataclass
+class Verdict:
+    ok: bool = True
+    remark: str = ""
 
 @node()
-def table(rows: int = 1000) -> pl.DataFrame:
-    return pl.DataFrame({"n": range(rows)}).with_columns(square=pl.col("n") ** 2)
+@image("HxW", annotate=[Defect, Verdict])
+@bind(framenr=framenr)
+def frame(framenr: int, brightness: int = 40) -> np.ndarray:
+    return np.full((64, 64), brightness + framenr, np.uint8)
 
 @node()
-@bind(frame=table)
-def summary(frame: pl.DataFrame) -> Summary:
-    return Summary(frame["n"].mean(), frame["square"].max())  # pyright: ignore[reportArgumentType]
+@bind(defects=query(Defect), verdict=query(Verdict))
+def summary(defects: list[Defect], verdict: Verdict | None) -> str:
+    ok = verdict is None or verdict.ok
+    return f"{len(defects)} defects, {'ok' if ok else 'rejected'}"
 
 @node()
-@bind(frame=table)
-def plot(frame: pl.DataFrame) -> Figure:
-    fig, axes = plt.subplots()
-    axes.plot(frame["n"], frame["square"])
-    return fig
+@bind(defects=query(Defect, all=True))
+def per_frame(defects: pl.DataFrame) -> pl.DataFrame:
+    return defects.group_by("framenr").len()
 ```
 
-## Plots
+- **The model.** Its fields are `float`, `int`, `bool`, `str`, enums, flags and `Literal`s,
+  and at most one of `Rectangle`, `Point(x, y)` and `Polygon(points)` (at least three
+  `(x, y)` corners, closed; all with a `label` and a `color`, and as overlays too): where on
+  the image a record is. Without one, a record is about the whole image. Fields get widgets;
+  `Optional` is not supported, and the UI does not know pydantic's constraints: a value
+  they refuse fails the node using it. A field without a default starts as `0`, `False`,
+  `""`, the first choice or no flags.
+- **`keys`** are `Parameter`s with a name, or nodes returning one (defined before the
+  class; the records follow the value the node gives), which have to be upstream of every node which
+  edits the table. A table without them (`keys=[]`) is one for all values. The key columns
+  are not fields of the model.
+- **`many`.** With `many=True` there can be any number of records for the same values of
+  the keys (and, for a batch, the same image), else one: a form instead of a list, which
+  the node gets as `Verdict | None`.
+- **Editing.** The tab of the images has a tool for each table, "✋ Pan", and at the side
+  a list of the records of the image (each as `str()` of it says), with one form under it:
+  of the selected record, or of a new one of the chosen tool (its label and fields, which
+  are kept for the next one; "Add" for a table without a shape). Rectangles: drag to draw
+  one, or to move or resize one. Points: click to add, drag to move. Polygons: click the
+  corners, close with Enter, a double click or a click on the first corner; drag a
+  corner, or the middle of an edge to add one; Shift+click removes a corner. Ctrl starts a
+  new shape within another. Delete removes the selected one, arrows move it (Shift: by 10
+  pixels), "✋ Pan" (or dragging with another button) pans. With one record per image,
+  drawing again changes it.
+- **Save.** Nothing is kept for others until the user saves: 💾 "Save" (Ctrl+S) makes the
+  changes, of all values of the keys, records; "Revert" drops them. What is not saved is in
+  the database too, apart from the records, so that it is there after a restart: it is
+  marked in the list and counted next to the buttons. Ctrl+Z and Ctrl+Shift+Z undo and
+  redo what is not saved. A change does not make nodes compute again until it is saved.
+- **Reading.** `query(Defect)` gives the saved records of the current values of the keys
+  (which become parameters of the node querying it), as `list[Defect]`, for a batch (`B`
+  in `dims`) `list[list[Defect]]`, `Verdict | None` for `many=False`, or a data frame:
+  a column per key, `index` for a batch, a struct column named after the shape (`x`, `y`,
+  `w`, `h`, `label`, `color` for a rectangle; `x`, `y` and `label`, `color` for a point; `points`,
+  `label` and `color` for a polygon), then the other fields, choices by name. With
+  `all=True` (data frames only) it gives the records of all values and no parameters.
+  The node using it neither waits for the node editing the table nor gets its result; it runs
+  again when what it is given changes. With `cache=True` (see "Keeping results") every save leaves one more result
+  of it in memory: give it a `cache_size`.
+- **Annotating with the help of nodes.** The node which edits a table can read it too, and
+  take from nodes which do. That is how to have a node propose what the user then
+  confirms: return the proposals as overlays (`Image.overlays`), instances of the table's
+  class included. They are drawn dashed and listed at the side as `str()` of each says, so
+  give the class a `__str__`. The user selects one, in the list or on the image, and
+  "Copy" makes a record of it, to change and save; the overlay stays, so there is no need
+  to leave out what was copied (see `examples/proposals.py`). What is not saved is told
+  apart: new records `+`, changed ones `~`, removed ones `×` (crossed out until saved).
+- **Kept** in the database of the script (see "Keeping results"; no `persist` or `version`
+  is needed), in tables of their own named after the script and the class, with a format
+  of their own. 🗑 "Clear stored results" and a new `version` leave them alone. Renaming the
+  class leaves its records in the database, unused: `plexure metadata` lists such tables.
+- **A changed model.** Plexure does not change what it kept for another model. If the
+  fields, keys, `many` or the shape of a class are not those the records were made for, that
+  table cannot be used (its editor and what queries it say so; nothing else is affected)
+  and nothing is lost. Restore the model, or: `plexure metadata migrate Defect` adds new
+  fields to the table (the records have their defaults), `plexure metadata archive Defect`
+  puts the old records aside, in tables with `@archived@` and the time in their names, to
+  start anew.
+- Not for browser nodes.
 
-Return a matplotlib figure or a plotnine plot, annotated as such:
-
-```python
-import pandas as pd
-from plexure import node
-from plotnine import aes, geom_line, geom_point, ggplot, labs
-
-@node()
-def squares(count: int = 20) -> ggplot:
-    data = pd.DataFrame({"n": range(count), "square": [n * n for n in range(count)]})
-    return ggplot(data, aes("n", "square")) + geom_line() + geom_point() + labs(title="n²")
-```
-
-A composition of plotnine plots (`p1 | p2` beside, `p1 / p2` stacked) is returned the same
-way, annotated `plotnine.composition.Compose`, and shown like a plot:
-
-```python
-import pandas as pd
-from plexure import node
-from plotnine import aes, geom_histogram, geom_point, ggplot
-from plotnine.composition import Compose
-
-@node()
-def overview(count: int = 50) -> Compose:
-    data = pd.DataFrame({"x": range(count), "y": [n % 7 for n in range(count)]})
-    scatter = ggplot(data, aes("x", "y")) + geom_point()
-    histogram = ggplot(data, aes("y")) + geom_histogram()
-    return scatter | histogram
-```
-
-plotnine needs pyarrow to plot Polars data frames.
-
-### @plot(backend=None, resolution=None, interactive=None)
-
-Chooses how the plots a node returns are shown, also those inside a dict, list, tuple or
-model. It goes below `@node()`. Plots are interactive by default (see "Interactive
-plots"); `interactive=False` shows a picture instead, which these describe (giving one
-also makes it a picture). It zooms and pans, but unlike an image has no pixel tooltip:
-
-- `backend`: `"agg"` (pixels, the default) or `"svg"`, which stays sharp at any zoom.
-- `resolution`, for agg: `"figure"` (the figure's size at twice its dpi, the default),
-  `"area"` (the size of the tab, laid out again when resized) or `(width, height)` in
-  pixels, 50 to 8192.
-
-```python
-import matplotlib.pyplot as plt
-from matplotlib.figure import Figure
-from plexure import node, plot
-
-@node()
-@plot(resolution=(800, 600))
-def parabola(count: int = 50) -> Figure:
-    fig, axes = plt.subplots()
-    axes.plot([n * n for n in range(count)])
-    return fig
-```
-
-- Nodes annotated to return plots run one at a time, so they can use `pyplot`; other
-  nodes should not. `plt.show()` does nothing.
-- The bar of a plot's tab can switch "Interactive" off and choose the backend and size,
-  kept per plot; "↺" goes back to what `@plot` says.
-- In dark mode matplotlib figures use `dark_background` colours on top of your settings,
-  and plotnine plots a dark theme on top of `theme_set`; a `+ theme_bw()` or other
-  complete theme in a node wins. Switching runs those nodes again.
-
-### Interactive plots
-
-In an interactive plot you can pan (✋), zoom (🔍, or the wheel) and rotate 3D plots, and
-the figure's callbacks, widgets and animations work. Use `@plot(interactive=False)` for
-plots which are slow to draw, as pictures zoom smoothly, or when the figure's own size
-matters.
-
-```python
-import matplotlib.pyplot as plt
-import numpy as np
-from matplotlib.figure import Figure
-from matplotlib.widgets import Slider
-from plexure import node
-
-@node()
-def wave() -> Figure:
-    x = np.linspace(0, 10, 500)
-    figure, axes = plt.subplots()
-    figure.subplots_adjust(bottom=0.2)
-    (line,) = axes.plot(x, np.sin(x))
-    frequency = Slider(figure.add_axes((0.2, 0.05, 0.6, 0.05)), "frequency", 0.1, 5, valinit=1)
-
-    def draw(value):
-        line.set_ydata(np.sin(value * x))
-        figure.canvas.draw_idle()
-
-    frequency.on_changed(draw)
-    # Keep widgets and animations referred to.
-    figure.frequency = frequency  # pyright: ignore[reportAttributeAccessIssue]
-    return figure
-```
-
-- The bar of the tab has "Layout" (as drawn, tight, constrained; not for plotnine) and
-  "Aspect" (as drawn, equal, equal filling the area, free), which override the figure's
-  for that tab only: with "Equal, filling the area" an `imshow` in a wide tab uses the
-  whole width and shows more of the x range. Pictures never take them.
-- Call `figure.canvas.draw_idle()` after changing the figure in a callback.
-- Animate with `FuncAnimation` (keep it, e.g. `figure.animation = ...`); `blit=True` is
-  much faster. Make the figure with `pyplot`.
-- Interaction changes the figure the node returned, which downstream nodes also get.
-- Computing the node again starts over.
-- Make nodes `browser=True` for interaction without a server round trip in the web UI.
-
-## ImGui views
-
-A node can return a view made with [Dear ImGui](https://github.com/pthom/imgui_bundle):
-buttons, sliders, tables, ImPlot plots, ImmVision images, and the rest of
-`imgui_bundle`. It comes with `plexure[imgui]` (which needs numpy). Annotate the node
-`-> ImGui` and return `ImGui(draw)` (`from plexure.ext.imgui import ImGui`), where `draw()` makes the widgets of
-one frame. It runs in the Python process, with no window of its own: Plexure shows what
-it draws in a tab like that of a plot ("Show plot", 📈).
-
-```python
-import numpy as np
-from imgui_bundle import imgui, implot
-import plexure
-from plexure import Parameter, SetValue, bind, node, setter
-from plexure.ext.imgui import ImGui
-
-frequency = Parameter[float]("frequency", min=0.5, max=10.0, default=2.0)
-
-@node()
-@bind(value=frequency, set_frequency=setter(frequency))
-def controls(value: float, set_frequency: SetValue[float]) -> ImGui:
-    def draw() -> None:
-        changed, moved = imgui.slider_float("frequency", value, 0.5, 10.0)
-        if changed:
-            set_frequency(moved)
-        if imgui.button("double"):
-            set_frequency(min(value * 2, 10.0))
-
-    return ImGui(draw)
-
-@node()
-@bind(hertz=frequency)
-def wave(hertz: float) -> ImGui:
-    t = np.linspace(0, 1, 500)
-    y = np.sin(2 * np.pi * hertz * t)
-
-    def draw() -> None:
-        if implot.begin_plot("signal", (-1, -1)):
-            implot.plot_line("sine", t, y)
-            implot.end_plot()
-
-    return ImGui(draw)
-```
-
-- `draw` is called whenever the user does something with the view. With
-  `ImGui(draw, fps=30)` it is also called that often while the tab is open, for
-  what moves on its own (`imgui.get_time()` is the time).
-- Keep the node stateless: `draw` is replaced whenever the node runs again, so what
-  should last goes into parameters. What Dear ImGui itself keeps (where windows are,
-  which headers are open, a slider being dragged) is kept per node, also across runs.
-- Inputs bound with `setter` (see above) work in `draw`. Unlike other nodes, a view may
-  set parameters it uses itself, so that its widgets can show the value they set;
-  `controls` above does. That setter does not make the view wait for the parameter's
-  node.
-- What `draw` raises is shown above the view, which goes on.
-- ImmVision (and anything else which makes OpenGL textures of its own) needs OpenGL, which
-  Plexure makes without a window through EGL: on Linux with the system's `libEGL`,
-  `libGL` and a driver (Mesa renders in software). Without it such widgets raise an
-  error; other widgets work.
-- Not (yet) supported: browser nodes, views inside dicts or lists, `plexure show` of a
-  view, mouse cursor shapes, the clipboard, and modifier keys other than Ctrl.
-- Builds of Plexure made without the cargo feature `imgui` (on by default) cannot show
-  these views: such a node is an ordinary node whose value is not shown.
-- See `examples/imgui_views.py`.
-
-## GStreamer pipelines
-
-A node can return a [GStreamer](https://gstreamer.freedesktop.org/) pipeline, which Plexure
-draws and lets you control: the elements with their pads, the links with what was
-negotiated, play, pause and stop, the messages of the bus, and the properties of an
-element, which you can change while it plays. Video is not played in plexure: sinks such as
-`autovideosink` open their own windows on the machine running the script. GStreamer and
-PyGObject are optional, and come from nix (the `plexure` package), not from PyPI. Annotate the
-node `-> Gst.Pipeline` (with `gi.repository.Gst`), or return a description as
-`gst-launch-1.0` takes it and decorate the node with `@gstreamer.pipeline()` (below `@node()`,
-`from plexure.ext import gstreamer`); what is bound to such a node gets the description.
-
-```python
-import plexure
-from plexure.ext import gstreamer
-
-pattern = plexure.Parameter[str]("pattern", choices=["smpte", "ball", "snow"], default="smpte")
-
-@plexure.node()
-@plexure.bind(pattern=pattern)
-@gstreamer.pipeline()
-def video(pattern: str) -> str:
-    return (
-        f"videotestsrc pattern={pattern} is-live=true "
-        "! video/x-raw,width=320,height=240 ! videoconvert ! fakesink name=out sync=true"
-    )
-```
-
-- Press the pipeline button of the node for its tab, then play. Clicking an element lists its
-  pads and writable properties; clicking the caps of a link, or "View" at a pad, shows what
-  passes there (raw video as a picture, live or frozen, and the metadata of the buffer).
-  Nothing is asked of a pipeline whose tab or row is not in view.
-- When something is wrong, the tab says what and where, without you reading logs. A link
-  which cannot be negotiated is red, with the fields in which both sides differ and what may
-  be missing (`videoconvert`, `audioresample`, a decoder...). A change of state which hangs lists the
-  elements which have not arrived. Errors and warnings of the bus are listed with their
-  element. Pads which lead nowhere are warned of before you play.
-- A description which cannot be parsed is a warning, not a failure: what could be built of it
-  is shown, with findings (a misspelled element or property with what you may have meant, a
-  value which is refused with what it takes).
-- Computing the node again stops its pipeline and puts the new one into the state you last
-  chose, so changing a parameter keeps it playing; properties set in the tab are lost.
-- The Pipelines panel (View menu) lists the pipelines of all files of the session, also of
-  those not shown, with buttons for their state.
-- `plexure show NODE` prints a pipeline as text, with the same checks; `-o element=PATH` adds
-  an element's pads and properties and `-o play=SECONDS` plays it first.
-- Plexure reads the bus itself, so your code cannot rely on getting messages from it, and
-  callbacks which need a GLib main loop are not called. Browser nodes cannot return pipelines.
-- Not (yet) supported: showing video as it plays, seeking, and pipelines inside dicts or lists.
-- See `examples/pipelines.py`.
-
-## Other functions
-
-- `plexure.graph()`: the graph defined so far, as plain data (`nodes`, `parameters`).
-- `plexure.clear_graph()`: removes all nodes, parameters and jobs.
-- `plexure.jobs()`: the jobs the file declared with `plexure.job`, as plain data.
-
-## Long computations
+### Long computations
 
 Annotate an input with `plexure.Run` and the node gets an object for reporting progress and
 for being told to stop. No `bind` is needed.
@@ -1640,7 +1615,7 @@ Closing a tab does not stop a run underway. Results found in the cache or databa
 shown without any of this. `query()` does not need a node, and a node returning a
 `Parameter` cannot be lazy.
 
-## Showing values while debugging
+### Showing values while debugging
 
 ```python
 import plexure
@@ -1685,62 +1660,7 @@ and lists of those, plain values), as it is when `display` is called.
 
 See `examples/display.py`.
 
-## Computation
-
-- A node runs when all its inputs have values; without parameters, right after loading.
-- Independent nodes run in parallel threads, but at most 2 at a time: the others wait,
-  what the tabs in front of you need first, then what else is in view, then the rest
-  (jobs last). A heavy graph, or a machine with more cores, wants another number:
-  "Runs at once" in the session settings (⚙), or `--max-runs N` on `plexure ui`, `web`,
-  `serve` and `start`. A run underway is never stopped to make room, and a stale one keeps
-  its place until it ends.
-- Enter or leaving a field commits a value. Every parameter can also be unset.
-- Changing a value reruns what depends on it. A run already underway is listed as stale
-  and its result is dropped; it is only stopped if the node can be cancelled (see "Long
-  computations").
-- Open tables, images, plots and values keep the previous result, with a spinner, until
-  the new one is there.
-- An exception is shown in place of the output (traceback on hover); downstream nodes do
-  not run.
-- A result not matching the return annotation gets a warning: the "…" of its row is shown
-  in the warning color, and its menu says why.
-- `print` goes to the terminal Plexure was started from.
-- `logging` records are shown in the Logging tab, filtered in its ⚙ popup by level and logger
-  (and by the node selected in the graph, with "upstream" also the nodes it depends on and
-  "this scope" for the runs the selected scope shows): all from `DEBUG` up of your own
-  code (the script and the modules in its directory), and of libraries what Python logs anyway. No set-up is needed, and your handlers are
-  left alone.
-
-```python
-import logging
-from plexure import node
-
-log = logging.getLogger(__name__)
-
-@node()
-def answer(question: float) -> float:
-    log.debug("thinking about %s", question)
-    return 42.0
-```
-
-### When a node does not finish
-
-A node has no time limit: it may run for hours. If one stays running which should not,
-"Diagnose" in the Runs tab (or `plexure diagnose`) makes a report: the state of every
-node and run, the last messages between Plexure and Python, and where every thread of
-the Python worker is, with the thread of a run named after its node. "Copy report" puts
-it on the clipboard to pass on; it has names and lines of your code and nothing is sent
-anywhere.
-
-If the worker does not answer (a native library may keep Python to itself), Plexure asks
-it for its stacks with a signal, and you can do so yourself: `kill -USR1 PID`, with the
-process id the report has, prints them to the terminal Plexure was started from.
-
-`--max-runs 1` (or "Runs at once" in the session settings) computes one node at a time,
-which tells whether a hang needs two. `examples/fan_out.py` has many nodes working on one
-data frame at once.
-
-## Named workers
+### Named workers
 
 All nodes of a file run in one Python process, so a crash of one (a segfault in a native
 library) takes everything with it. Give a node another worker to keep it apart:
@@ -1764,95 +1684,195 @@ objects, such as a `Gst.Pipeline`, cannot be, so nodes passing those on need the
 `worker`. Each worker imports the whole file. If a named worker exits, its nodes fail and
 the others go on; change a value or recompute to run them in a new one.
 
-## User interface
+### When a node does not finish
 
-- Control has four sections: Scopes (see below), Parameters (hover a name for its type, limits
-  and documentation), Nodes, a row per node, and Tabs, the result tabs in the colour of their
-  scope (click to bring one to the front, drag it onto a scope to move it). "↺ Reset" gives all parameters their defaults
-  again, or unsets them. "Parameter nodes" hides the rows of nodes returning a `Parameter`.
-  The ⚙ at the right of "Nodes" chooses what each row has besides the value: the button
-  showing the result, "Recompute", "Show/Clear stored results" and "Debug display" as
-  buttons (those not chosen are in the row's "…" menu), and icons for whether the node is
-  cached (⚡) or kept in the database (🗄), as it is in effect: not while debug display is on.
-  The choice is kept.
-- Runs lists what waits for confirmation, what is running and what has run, each with the
-  parameter values, the time it started and how long it took. Results found in the cache
-  or database are no runs. Hover a node to see which worker a run was sent to and for what
-  (the parameters, a scope or a tab). A run marked "lost" was not known to the worker, though it had
-  been sent to it: Plexure noticed and computed it again. It is not kept across restarts. The Statistics tab (📊, in the
-  View menu) adds up the runs per node: how many were done, failed or cancelled, and the last,
-  mean, median, minimum, maximum and total time of those which finished. It is a table like
-  those of data frames: click a header to sort, hide columns in the "Columns" menu, drag the
-  edge of a header to change a width, choose how durations are written in "Times"; click a
-  row to select its node; "Reset" starts counting again.
-- The toolbar's 🌙 switches between dark and light.
-- Click a node or parameter to select it; ⬅ and ➡ below the graph and below the output
-  table show what it depends on and what depends on it, with 🔗 also through the nodes
-  which define parameters. Drag boxes to rearrange the graph: where they are is kept, a reload only places what is new, and ⊞ below the graph lays it all out again (↺ shows all of it). Shift or Ctrl and a click adds a box to the selection or takes it out, Shift and a drag on empty space draws a band which selects the boxes it touches, Ctrl+A selects all and Escape or a click on empty space none; selected boxes are dragged together, and with two or more selected ⊞ (and "Reset layout of selected" in the right-click menu of a box) lays out only those. 🔓 locks the layout: dragging a box then pans the view instead of moving it. Hover an edge to see what
-  kind of relation it is and between what; click it to keep that shown. The header of a node
-  has marks for `cache=True` (⚡), `persist=True` (🗄) and `confirm=True` (✔), strong when the
-  result the node has now came from the cache or the database, and an eye (👁) when it has a result:
-  click it for a small preview of the result next to the node (a thumbnail of an image or plot, the
-  shape of a table, the text of a value), and again to close it.
-- The top right shows the memory used (hover for the parts) and the framerate.
-- When the web UI cannot reach its server, as while that restarts, the toolbar says
-  "OFFLINE" and what needs the server is disabled; what the page already shows can still be
-  looked at. It reconnects by itself.
-- Tables, images, plots and values have a ⛶ button (while the pointer is over them) and the
-  F key to fill the whole window; 🗕, F or Escape go back.
+A node has no time limit: it may run for hours. If one stays running which should not,
+"Diagnose" in the Runs tab (or `plexure diagnose`) makes a report: the state of every
+node and run, the last messages between Plexure and Python, and where every thread of
+the Python worker is, with the thread of a run named after its node. "Copy report" puts
+it on the clipboard to pass on; it has names and lines of your code and nothing is sent
+anywhere.
 
-### Scopes
+If the worker does not answer (a native library may keep Python to itself), Plexure asks
+it for its stacks with a signal, and you can do so yourself: `kill -USR1 PID`, with the
+process id the report has, prints them to the terminal Plexure was started from.
 
-Scopes are named sets of parameter values in a tree, like directories: each sets some
-parameters and takes the others from the scope above it, then the default of the
-parameter. `Default` is made when a file is loaded and holds the values of the parameters
-until you make others. The scopes belong to the file's session, so the command line
-(`plexure scope`, `--scope PATH`) and every UI see the same ones, and they are kept with
-the file.
+`--max-runs 1` (or "Runs at once" in the session settings) computes one node at a time,
+which tells whether a hang needs two. `examples/fan_out.py` has many nodes working on one
+data frame at once.
 
-- The Scopes section of Control (closed at first; its header names the scope shown) is the
-  tree of scopes. Click a scope to show it, drag it onto another scope to move it. The context
-  menu of a scope makes a new scope below it, renames it, moves it ("Move to…") or deletes
-  it (what was below it moves up; refused while a job uses it); "+ New scope" makes one at
-  the top. Which scope a UI shows is its own.
-- Each parameter says which of three things the scope shown does: take the value from above
-  (a parent scope, or the default), have no value, or set one. Dropdowns (choices, `bool`)
-  begin with "Unset" and "Use parent: X"; beside other fields a button opens a menu of the
-  three, and an inherited value is grayed, with where it comes from. The outputs show
-  the nodes with the scope's values; Recompute, Confirm and Run act there. Debug display is
-  turned on in a scope and holds below it.
-- Only what a scope shown or with open tabs needs is computed; results which do not depend
-  on what it sets are shared with the others.
+### Nodes in the browser
 
-### Values per tab
+With `@node(browser=True)` the web UI computes the node in the browser, with Pyodide:
+for quick filtering and plotting of what the server computed. The native UI ignores it.
+Get Pyodide, which Plexure does not distribute, once (the nix package includes it):
 
-A table, image, plot or value tab is a leaf of the tree: it is made below the scope shown
-when you open it and stays there. It sets nothing at first, and shows its node with the
-values of its scope. It can fix parameter values for itself, to see a node with other values
-next to the others (the same plot for two `method`s, say):
+```sh
+plexure pyodide fetch    # from Pyodide's distribution on jsDelivr
+```
 
-- "📌 Values" in the bar at the top of the tab lists the parameters the result depends
-  on, with the same controls. Set one to fix it in this tab; the title says how many values
-  are fixed (`curves 📌1`) and hovering the tab lists them. What is not fixed follows the
-  scope the tab is below.
-- Right-click a tab to give it a title ("Title", then Enter; "Reset title" brings back the
-  node's name) or to move it below another scope ("Move to scope…"). With several scopes
-  the title says which one (`curves · tuning`) and the tab is tinted with the scope's
-  colour, shown as a dot in the path above the parameters.
-- "Duplicate tab" (🗐 in that bar, or right-click the tab) opens another tab of the same
-  node with the values in effect fixed, ready to be changed: one node, several tabs.
-  Closing a tab drops its values.
-- Recompute, Confirm and Run in the bar and selecting a row (it fixes what the row selects
-  in the tab) act with the values of the tab; what callbacks of an interactive plot set
-  goes to the scope the tab is below, so that it reaches all its tabs. Editing metadata
-  works in every tab (it edits the records of the key values the tab has); a tab shows what
-  the node displayed with its values if debug display is on in the scope it is below.
-- What does not depend on the values a tab fixes is not computed again for it. The values
-  are kept per file; one of a parameter which is gone is dropped (⚠ in the bar).
-- Drag tabs to dock them elsewhere. "View" shows and hides the panels and the file
-  browser, and resets the layout. The file browser stays left or right.
-- Values, node positions, the layout, open tabs and plot settings are remembered per
-  file, the theme
-  for all: for the native UI in `$XDG_STATE_HOME/plexure/` (`~/.local/state/plexure/`),
-  for the web UI in the browser, per address. Results are computed again, but for those in
-  the database (and its files).
+It is checked against pinned hashes and kept in `~/.cache/plexure/pyodide`
+(`$XDG_CACHE_HOME`); after that no internet access is needed. This does not use the
+index settings of pip or uv: choose a mirror with `--url` or `PLEXURE_PYODIDE_URL`. To
+download yourself (such as on another machine), `plexure pyodide fetch --show-urls` prints the links;
+put the files into one directory and run `plexure pyodide fetch --from DIRECTORY`. There
+you may leave out packages your scripts do not import (you are warned; keep the other
+files, and what a package depends on), and use other versions of Pyodide or its packages: you are warned about those which
+are not semver compatible with the pinned ones (or built for another ABI), but they are
+taken. They may not work. Fetch
+again after upgrading Plexure. Restart or press "Reload" after fetching.
+
+```python
+from plexure import bind, node
+
+@node()
+def squares(count: int = 1000) -> list:
+    return [n * n for n in range(count)]
+
+@node(browser=True)
+@bind(values=squares)
+def large(values: list, least: int = 100) -> int:
+    return sum(value >= least for value in values)
+```
+
+- Only browser nodes can be bound to a browser node. They cannot be shown by a plugin
+  (such as `plexure.ext.imgui.ImGui`) or set parameters (`select`, `setter`).
+- The browser imports the whole file, and the modules it imported from its directory, so
+  anyone who can open the page can read them. Import what only the server has (such as
+  torch) inside the functions using it. There are no data files in the browser.
+- Available there: NumPy, Pillow, Polars 1.33, pydantic and matplotlib; not plotnine.
+- Inputs from other nodes can be: `None`, numbers, `bool`, `str`, `bytes`, lists, tuples,
+  dicts, enums, named tuples, pydantic models, NumPy arrays, Polars data frames and PIL
+  images, up to 256 MiB.
+- Each browser tab computes these nodes itself, one at a time. `print` goes to the
+  browser console.
+- The graph marks them with the Pyodide logo.
+- The session settings (⚙) choose for all tabs: Pyodide off (the server computes these
+  nodes like any other), one worker (default) or two. Reloading restarts Python in the
+  browser; the second, spare worker makes that quick, for a few hundred MB more memory
+  per browser tab.
+- In the browser, Polars cannot export filtered or sorted string columns with
+  `compat_level=pl.CompatLevel.oldest()`.
+
+### Other functions
+
+- `plexure.graph()`: the graph defined so far, as plain data (`nodes`, `parameters`).
+- `plexure.clear_graph()`: removes all nodes, parameters and jobs.
+- `plexure.jobs()`: the jobs the file declared with `plexure.job`, as plain data.
+
+## Command line
+
+A session which stays in the background lets you, or an AI agent, give parameters
+values and read results one command at a time. Nothing is shown in a window.
+
+```sh
+plexure start model.py          # import it and say what there is
+plexure set scale=2 fit.degree=3
+plexure show fit                # wait for it and print its result
+plexure status                  # parameters, nodes and how they are
+plexure stop
+```
+
+### Working on a graph as an AI agent
+
+1. `plexure sessions`: the user may have the file open in a UI already. Commands then
+   act on what they see, so say what you change.
+2. Else `plexure start FILE`. Read what it prints: the parameters, and how each node is.
+3. Edit the file and run `plexure status`: it is loaded again, and parameter values stay.
+4. `plexure set NAME=VALUE ...`, then `plexure show NODE` for each result you need. Open
+   the PNG file of an image or plot to look at it.
+5. When a node fails, `show` it for the traceback, and `plexure logs`.
+6. `plexure stop` once done with a session you started.
+
+Do not use `plexure ui` or `plexure web` to compute: they run until closed.
+
+### Commands
+
+- `start FILE` also takes `--database`, `--data-storage`, `--max-runs N` (how many nodes
+  are computed at once, 2: see "Computation") and `--idle-timeout MINUTES` (240; 0 is
+  never): a session ends after that long without commands or runs. A file which fails to
+  import keeps its session, so fix it and go on.
+- `diagnose` prints what the session and its Python worker are doing: see "When a node
+  does not finish".
+- `set NAME=VALUE...` names parameters as `status` lists them, or as `node.input`. It
+  sets all at once, or nothing if a name or value is wrong. `--unset NAME` takes a
+  value away. It waits for what is computed and prints the status. The values go into
+  the scope `Default` (see `scope` below), or `--scope PATH`, made if it is missing,
+  where nothing is computed until something shows it.
+- Values are typed as in the UI: `true`/`false`, the names of enum members and choices,
+  flags separated by `|`.
+- `show NODE` prints the result of a node, or the traceback if it failed, and computes
+  lazy ones. Long results are shortened without `--full`.
+- `show NODE --with NAME=VALUE` (repeat it for more) computes the node with those
+  values instead of the session's, and prints the same. The session's values and
+  results do not change, and what does not depend on the values given is not computed
+  again. Use it to compare a few values without changing what the user sees.
+- `show NODE --scope PATH` computes it with the values of that scope, which has to be
+  there, and `--with` values are put below it.
+- `scope` lists the scopes of the file: named sets of values in a tree, like
+  directories (`Default`, `Default/tuning`, `Sweep`). A scope sets some parameters and
+  takes the others from the one above it, then from the default of the parameter.
+  `scope create PATH`, `scope rename PATH NAME`, `scope move PATH TO` (`/` is the top;
+  it then takes the values of its new parent) and `scope delete PATH` change the tree.
+  They are kept with the file, so a session started again has the values set before.
+- Of a data frame `show` prints rows: `--rows` (20), `--offset`, `--sort COLUMN` and
+  `--desc`.
+- An image or plot is written to a PNG file whose name `show` prints, or to
+  `--png FILE`; open it to see it. `--index` chooses one of a batch. `vmin`/`vmax` are
+  applied, overlays are not drawn.
+- Dicts, lists and the like are printed as text. `--tree` lists their parts, numbered,
+  and `--at 1.0` shows a part by those numbers, also a data frame or image inside.
+- `logs` prints what `logging` recorded (`--node`, `--level warning`, `--tail 50`),
+  `runs` the runs which ended, with their parameter values and duration, those
+  underway, and those still to start: queued for a place, or waiting for a node upstream.
+- `wait [NODE]` waits for a node or all. `reload` imports the file again; other commands
+  do that by themselves when the file changed, but not for modules it imports.
+- Waiting ends after `--timeout SECONDS` (60), and computing goes on.
+- `--json` prints the same as JSON (not `stop`).
+- `sessions` lists the sessions. A command is for the only one of a file below the
+  current directory, else name it with `--script FILE` or `--session ID`. `stop --all`
+  ends every one.
+- Exit codes: 0 done, 1 an error (also a file which fails to import), 2 wrong
+  arguments, 3 a node (for `set` and `wait`: any) failed or was cancelled, 4 `show` has no result (a parameter is
+  unset, or the node has to be confirmed), 5 still underway. `status` is 0 whatever the
+  nodes are like.
+- The session imports with the `$PLEXURE_PYTHON` and virtual environment it was started
+  with. What nodes print goes to the file `start` names.
+- A UI (`plexure ui` or `web`) takes the same commands: when one shows the file, they
+  are for it, and `start` starts nothing. What you set shows up there. A command never
+  switches the file a UI shows, `stop` never closes one, and a changed file is
+  loaded by the next command whatever its session settings say. A web server without a
+  browser holds nodes with parameters until one has opened the page or you `set` a
+  value; its `browser=True` nodes are computed in browsers, so not available here.
+- `plexure web --attach` has a session which is there serve the web UI as well, and
+  prints its address (`--port`, 8080; `--host`): watch an agent's session in a browser,
+  or the native UI and a browser on the same results. Name the session with `--script`
+  as `web --attach FILE`, or with `--session`. Both show one file, so choosing another
+  in either does so for both. `browser=True` nodes are then computed by the session, not
+  in the browser, and the server ends with the session.
+- `confirm NODE` confirms the call of a `@node(confirm=True)` node which the node
+  waits for. **An AI agent must ask the user first**: the confirmation is theirs to give.
+  An input which overrides parameters can ask for a call of its own, with other values:
+  confirm it by the same name, after the node's own if that waits too.
+- `cancel NODE` asks its run to stop (it needs an input annotated `Run` or `ShouldStop`), `resume NODE` runs it again,
+  `recompute NODE` computes it and what depends on it anew. `clear NODE` removes what is
+  stored of it and of what depends on it, in the database and in memory; what is shown
+  stays.
+- `status` says of a done node whether its result came from memory or the database
+  (`done (from the database): ...`), which branch each conditional input takes
+  (`in use: exact`), and why a `persist` node keeps nothing in the database.
+- `history NODE` prints the stored results of a `persist` node, with the options of
+  `show` for data frames. `annotations NODE` prints the records of the tables of
+  metadata its images have, for the current values; they cannot be changed from the
+  command line. `metadata` lists the tables of metadata of the file (and those in the
+  database which it has no use for), with their records and what is not saved, and why
+  one cannot be used; `metadata migrate NAME` and `metadata archive NAME` deal with one
+  whose model changed (see "Metadata").
+- `database` lists every table of the database of the file, with rows, the size of its
+  files and whether the file uses it; `database drop TABLE` deletes a table of results
+  the file does not use (see "Keeping results").
+- `job NODE NAME=VALUES...` computes nodes which keep results for every combination
+  of values, in the background (see "Jobs"); `job` lists them, `job --cancel ID`
+  ends one; `job run|pause|resume ID` runs a listed job again and pauses or resumes it
+  (a job the file declares is started so). Prefer it to many `show --with` for more
+  than a few values.

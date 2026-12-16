@@ -28,6 +28,24 @@
     <script type="module">
       import init, { start } from "./plexure_web.js";
       const canvas = document.getElementById("plexure_canvas");
+      // While the app searches by Ctrl+F (or Cmd+F) itself, the browser is
+      // not to open its own search. The app still gets the key.
+      window.addEventListener(
+        "keydown",
+        (event) => {
+          if (
+            (event.ctrlKey || event.metaKey) &&
+            !event.altKey &&
+            !event.shiftKey &&
+            event.code === "KeyF" &&
+            canvas.dataset.takesFind !== undefined &&
+            document.activeElement !== document.body
+          ) {
+            event.preventDefault();
+          }
+        },
+        true,
+      );
       try {
         await init();
         // Without a Plexure server (e.g. a static host) the app starts empty.

@@ -112,6 +112,91 @@ fn the_help_menu_opens_the_documentation_as_a_tab() {
     assert!(harness.query_by_label("Plexure reference").is_none());
 }
 
+fn open_documentation() -> Harness<'static, PlexureApp> {
+    let (_, mut harness) = connected(sample());
+    harness.get_by_label("Help").click();
+    steps(&mut harness);
+    harness
+        .get_by_role_and_label(Role::Button, "Documentation")
+        .click();
+    steps(&mut harness);
+    harness
+}
+
+/// How far down the heading of the text is; its entry in the contents is a
+/// button.
+fn heading_y(harness: &Harness<'static, PlexureApp>, title: &str) -> f32 {
+    harness
+        .get_all_by_role_and_label(Role::Label, title)
+        .next()
+        .unwrap()
+        .rect()
+        .top()
+}
+
+#[test]
+fn the_contents_scroll_the_documentation_to_a_section_and_stay() {
+    let mut harness = open_documentation();
+    let below = heading_y(&harness, "Command line");
+    let entry = harness.get_by_role_and_label(Role::Button, "Idea").rect();
+    harness
+        .get_by_role_and_label(Role::Button, "Data types and views")
+        .click();
+    harness.run_steps(30);
+    assert!(heading_y(&harness, "Command line") < below);
+    let top = harness
+        .get_by_role_and_label(Role::TextInput, "Search the documentation")
+        .rect()
+        .top();
+    let at = heading_y(&harness, "Data types and views");
+    assert!((top..top + 100.0).contains(&at), "{at} {top}");
+    assert_eq!(
+        harness.get_by_role_and_label(Role::Button, "Idea").rect(),
+        entry
+    );
+}
+
+#[test]
+fn ctrl_f_searches_the_documentation() {
+    let mut harness = open_documentation();
+    let field = |harness: &Harness<'static, PlexureApp>| {
+        let field = harness.get_by_role_and_label(Role::TextInput, "Search the documentation");
+        (field.is_focused(), field.value().unwrap_or_default())
+    };
+    assert!(!field(&harness).0);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    steps(&mut harness);
+    assert!(field(&harness).0);
+    harness
+        .get_by_role_and_label(Role::TextInput, "Search the documentation")
+        .type_text("lazy node");
+    harness.run_steps(30);
+    let count = |harness: &Harness<'static, PlexureApp>| {
+        let label = harness.get_by_label_contains(" matches");
+        label.value().unwrap()
+    };
+    let first = count(&harness);
+    assert!(first.starts_with("1 of "), "{first}");
+    // The sections with it are listed instead of the contents.
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Idea")
+            .is_none()
+    );
+    harness.get_by_role_and_label(Role::Button, "Lazy nodes: @node(lazy=True)");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(30);
+    assert!(count(&harness).starts_with("2 of "));
+    assert!(field(&harness).0);
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+    harness.run_steps(30);
+    assert_eq!(count(&harness), first);
+    harness.key_press(egui::Key::Escape);
+    steps(&mut harness);
+    assert_eq!(field(&harness), (true, String::new()));
+    harness.get_by_role_and_label(Role::Button, "Idea");
+}
+
 #[test]
 fn the_toolbar_shows_frame_rate_and_memory() {
     let mock = Mock::new(sample());

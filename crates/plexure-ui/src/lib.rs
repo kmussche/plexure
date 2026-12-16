@@ -342,7 +342,7 @@ pub struct PlexureApp {
     values: value_view::Values,
     docking: Docking,
     /// What the documentation tab remembers between frames.
-    docs: egui_commonmark::CommonMarkCache,
+    docs: docs_view::DocsView,
     status: status::Status,
     /// The theme chosen: `Some(true)` for dark, `None` to follow the system.
     theme: Option<bool>,
@@ -646,6 +646,12 @@ impl PlexureApp {
             .map(|((name, _), rect)| (name, rect.min));
         self.previews.place(places);
         self.scene_rect = Rect::ZERO;
+    }
+
+    /// Whether Ctrl+F is for the app in the frame last drawn: the web page
+    /// then keeps the browser's own search from opening.
+    pub fn takes_find(&self) -> bool {
+        self.docs.shown
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -1286,6 +1292,7 @@ impl PlexureApp {
         self.share_overlays(ui);
         self.sync_contexts(ui.ctx());
         self.tell_demand(ui.ctx());
+        self.docs.shown = false;
         dock::show(self, ui);
         if let Some(tab) = self.duplicating.take() {
             self.duplicate(&tab);

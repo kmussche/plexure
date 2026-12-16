@@ -1254,9 +1254,24 @@ mod web {
         canvas: HtmlCanvasElement,
         /// Whether to do so, which is work for every frame.
         mirrored: bool,
+        /// What `data-takes-find` of the canvas says.
+        takes_find: bool,
     }
 
     impl WebApp {
+        /// Tells `index.html`, when it changes, whether Ctrl+F is the app's.
+        fn tell_find(&mut self) {
+            let takes = self.app.takes_find();
+            if takes != self.takes_find {
+                self.takes_find = takes;
+                let _ = if takes {
+                    self.canvas.set_attribute("data-takes-find", "")
+                } else {
+                    self.canvas.remove_attribute("data-takes-find")
+                };
+            }
+        }
+
         fn mirror(&self) {
             let app = &self.app;
             let bar = app.toolbar_rects();
@@ -1425,6 +1440,7 @@ mod web {
     impl eframe::App for WebApp {
         fn ui(&mut self, ui: &mut eframe::egui::Ui, frame: &mut eframe::Frame) {
             self.app.ui(ui, frame);
+            self.tell_find();
             if self.mirrored {
                 self.mirror();
             }
@@ -1488,6 +1504,7 @@ mod web {
                         app,
                         canvas,
                         mirrored,
+                        takes_find: false,
                     }))
                 }),
             )

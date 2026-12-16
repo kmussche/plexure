@@ -30,7 +30,7 @@ pub(crate) fn tooltip(
     if app.help.is_some() {
         return;
     }
-    let cache = &mut app.docs;
+    let cache = &mut app.docs.cache;
     let mut more = false;
     response.clone().on_hover_ui(|ui| {
         ui.set_max_width(420.0);
@@ -60,7 +60,7 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
     let Some(window) = &app.help else {
         return;
     };
-    let cache = &mut app.docs;
+    let cache = &mut app.docs.cache;
     let mut open = true;
     let modal = egui::Modal::new(Id::unique("help")).show(ctx, |ui| {
         let screen = ui.ctx().content_rect().size();

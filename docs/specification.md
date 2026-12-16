@@ -1318,10 +1318,20 @@ them.
 
 ### Help, documentation and licenses
 The toolbar's "Help" menu has "Documentation", which opens the user documentation as a tab
-of the main area: how to run Plexure, the decorators, the supported types and examples
-that need no other files. The examples can be copied. It is the file `plexure/guide.md`
-of the Python package, so the wheel is all one needs; `plexure docs` prints it. Keep it
-up to date with this specification: it is a concise reference for users, not a tutorial.
+of the main area. It is the file `plexure/guide.md` of the Python package, so the wheel
+is all one needs; `plexure docs` prints it. Keep it up to date with this specification:
+it is a concise reference for users, not a tutorial, with examples that need no other
+files and can be copied. It goes from the general to the particular: the idea, running
+(with the user interface), nodes and parameters, data types and views, keeping results
+and jobs, advanced features, the command line.
+
+The tab has at its side, staying in view while the text scrolls, the **contents**: the
+headings as a tree, a click scrolls there. Above them is the **search** field, which
+Ctrl+F (Cmd+F) focuses while the tab is shown; in the web UI the browser's own search
+then stays closed. It searches the text without regard to case and marks every match;
+in place of the contents it lists the sections with matches, each with the line of its
+first one, and says which match of how many is the current one. Enter and Shift+Enter
+go to the next and previous match, a click on a section to its first; Escape clears.
 
 The menu also has "About Plexure": a window with the version and commit,
 Plexure's license and the license notices of everything it includes. The notices are

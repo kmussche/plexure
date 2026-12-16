@@ -788,9 +788,8 @@ impl TabViewer for Viewer<'_> {
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
             Tab::Runs | Tab::Jobs | Tab::Database | Tab::Panel { .. } => [true, true],
-            // Its text wraps.
-            Tab::Docs => [false, true],
-            // The others scroll themselves, as do the tables.
+            // The others scroll themselves, as do the tables and the
+            // documentation.
             _ => [false, false],
         }
     }
