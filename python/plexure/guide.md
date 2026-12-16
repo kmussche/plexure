@@ -1324,7 +1324,7 @@ plotnine needs pyarrow to plot Polars data frames.
 Chooses how the plots a node returns are shown, also those inside a dict, list, tuple or
 model. It goes below `@node()`. Plots are interactive by default (see "Interactive
 plots"); `interactive=False` shows a picture instead, which these describe (giving one
-also makes it a picture):
+also makes it a picture). It zooms and pans, but unlike an image has no pixel tooltip:
 
 - `backend`: `"agg"` (pixels, the default) or `"svg"`, which stays sharp at any zoom.
 - `resolution`, for agg: `"figure"` (the figure's size at twice its dpi, the default),

@@ -3644,6 +3644,7 @@ fn plots_have_their_own_button_and_no_pixel_tooltip() {
     assert!(!has(&harness, "plot drawn"));
     // By default, as drawn when the node ran.
     assert_eq!(mock.0.borrow().image_queries.last().unwrap().plot, None);
+    assert!(!has(&harness, "pixel tooltip of plot"));
     let shown = harness.state().shown_images()[0].clone();
     harness.hover_at(shown.image_rect.center());
     steps(&mut harness);

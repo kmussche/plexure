@@ -633,9 +633,10 @@ fn contents(
                 *hidden = !show;
             }
         }
-        // For all images, and kept: it is a setting of the app.
-        pixel_tooltip_toggle(ui, &mut app.hide_pixel_tooltip, node);
         if !info.figure {
+            // For all images, and kept: it is a setting of the app. The color of
+            // a pixel of a drawn figure says nothing, so plots have no tooltip.
+            pixel_tooltip_toggle(ui, &mut app.hide_pixel_tooltip, node);
             let hint = egui::RichText::new("scroll to zoom, drag to pan").weak();
             ui.add(egui::Label::new(hint).truncate());
         }

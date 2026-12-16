@@ -2788,7 +2788,8 @@ image. Several can be open at once.
   index in the array, and the exact values (before applying `vmin` and `vmax`; for 16 bit
   floating point numbers, as the same number in 32 bits). The "Tooltip" checkbox of the
   tab's bar turns it off, for all images and pixel probes at once; the choice is kept
-  with the other global settings, not per image.
+  with the other global settings, not per image. Plots have neither the tooltip nor the
+  checkbox: the color of a pixel of a drawn figure says nothing.
 
 Only the image in view is transferred to the UI; the data stays in the Python worker.
 A large one is prepared for drawing over several frames, so that the UI keeps responding;
@@ -3046,7 +3047,8 @@ def plot() -> Figure:
 ```
 The "Show plot" button opens it in an image tab. Plots are **interactive** by default (see
 "Interactive plots"). Otherwise the tab shows a picture, drawn as `savefig` would (by
-default as PNG, at twice the figure's dpi), which zooms and pans but shows no pixel values.
+default as PNG, at twice the figure's dpi), which zooms and pans. Plots have no pixel
+tooltip and no "Tooltip" checkbox (see "Images").
 Figures inside structured values have their own "Show plot" button.
 
 ### Defaults of a node

@@ -16,3 +16,8 @@ A UI test: a figure which is not interactive has no checkbox and no tooltip.
 
 ## Docs
 Spec "Images" and "Plots", guide.
+
+## Done
+As planned, except that nothing changed for what is passed to `canvas`: it already asks
+for no pixel of a figure, so only the checkbox was left to hide. The existing test of a
+picture's missing tooltip now also checks for the checkbox.
