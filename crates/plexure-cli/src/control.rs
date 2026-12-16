@@ -260,6 +260,7 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
     match command {
         Command::Logs { node, level, tail } => return Ok(logs(session, node, level, tail)),
         Command::Runs { tail } => return Ok(runs(session, tail)),
+        Command::Diagnose => return Ok(Answer::Done(session.diagnose())),
         _ => {}
     }
     // The file may have been edited since.
@@ -293,7 +294,8 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
         | Command::Stop
         | Command::Serve { .. }
         | Command::Logs { .. }
-        | Command::Runs { .. } => Duration::ZERO,
+        | Command::Runs { .. }
+        | Command::Diagnose => Duration::ZERO,
     };
     let deadline = Instant::now() + wait;
     let left = || deadline.saturating_duration_since(Instant::now());

@@ -669,6 +669,15 @@ pub fn logs(
     Ok(0)
 }
 
+pub fn diagnose(target: &Target, json: bool) -> Result<u8, String> {
+    match answer_of(target, Command::Diagnose)? {
+        Answer::Done(report) if json => print_json(&report),
+        Answer::Done(report) => print(&report),
+        other => return Err(format!("unexpected answer: {other:?}")),
+    }
+    Ok(0)
+}
+
 pub fn runs(target: &Target, tail: usize, json: bool) -> Result<u8, String> {
     match answer_of(target, Command::Runs { tail })? {
         Answer::Runs {

@@ -367,6 +367,10 @@ pub enum UiQuery {
     /// archiving or migrating a table if asked to; that only where the root may
     /// be changed. Slow.
     Database(DatabaseQuery),
+    /// What the engine, the messages to the workers and the threads of the
+    /// workers are doing, as text: for when something does not finish. It
+    /// waits a while for workers which do not answer.
+    Diagnose,
 }
 
 /// The answer to a [`UiQuery`].
@@ -384,6 +388,7 @@ pub enum UiReply {
     Doc(FileDoc),
     Paths(PathListing),
     Database(DatabaseReply),
+    Diagnose(String),
 }
 
 fn from_json<A: serde::de::DeserializeOwned>(text: &str) -> Result<A, String> {
@@ -438,6 +443,7 @@ impl UiQuery {
                 incomplete: false,
                 query,
             }),
+            Self::Diagnose => UiReply::Diagnose(error),
             Self::Database(query) => UiReply::Database(DatabaseReply {
                 outcome: query.change.is_some().then(|| Err(error.clone())),
                 inventory: Err(error),
@@ -451,7 +457,7 @@ impl UiQuery {
     pub fn slow(&self) -> bool {
         matches!(
             self,
-            Self::Search(_) | Self::Doc(_) | Self::Paths(_) | Self::Database(_)
+            Self::Search(_) | Self::Doc(_) | Self::Paths(_) | Self::Database(_) | Self::Diagnose
         )
     }
 
@@ -485,6 +491,7 @@ impl UiQuery {
             Self::Doc(_) => UiReply::Doc(from_json(text)?),
             Self::Paths(_) => UiReply::Paths(from_json(text)?),
             Self::Database(_) => UiReply::Database(from_json(text)?),
+            Self::Diagnose => UiReply::Diagnose(from_json(text)?),
             Self::Image(_) | Self::Frame(_) | Self::Plugin(_) => {
                 return Err("the answer should be binary".into());
             }
@@ -527,6 +534,7 @@ impl UiReply {
             Self::Doc(doc) => json(&doc),
             Self::Paths(paths) => json(&paths),
             Self::Database(database) => json(&database),
+            Self::Diagnose(report) => json(&report),
         }
     }
 }

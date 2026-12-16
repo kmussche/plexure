@@ -14,9 +14,31 @@ pub type RunUpdate = Update<RunRecord>;
 /// The longest a value is shown as; hovering shows all of it.
 const VALUE_LENGTH: usize = 30;
 
+/// Forgets the runs which ended.
+fn clear_button(app: &mut PlexureApp, ui: &mut Ui) {
+    let clear = ui.small_button(icons::CLEAR);
+    clear.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear the runs"));
+    if clear
+        .on_hover_text("Clear: forget the runs which ended")
+        .clicked()
+    {
+        app.runs.clear();
+        if let Some(backend) = &mut app.backend {
+            backend.send(ui.ctx(), UiAction::ClearRuns);
+        }
+        ui.ctx().request_repaint();
+    }
+}
+
 pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     let blocked = blocked(app);
     let ended = app.runs.iter().next().is_some();
+    ui.horizontal(|ui| {
+        crate::diagnose_view::button(app, ui);
+        if ended {
+            clear_button(app, ui);
+        }
+    });
     if app.snapshot.running.is_empty()
         && app.snapshot.upcoming.is_empty()
         && blocked.is_empty()
@@ -24,17 +46,6 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     {
         ui.weak("none");
         return;
-    }
-    if ended {
-        let clear = ui.small_button(format!("{} Clear", icons::CLEAR));
-        clear.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear the runs"));
-        if clear.on_hover_text("Forget the runs which ended").clicked() {
-            app.runs.clear();
-            if let Some(backend) = &mut app.backend {
-                backend.send(ui.ctx(), UiAction::ClearRuns);
-            }
-            ui.ctx().request_repaint();
-        }
     }
     let mut confirm = None;
     let mut cancel = None;

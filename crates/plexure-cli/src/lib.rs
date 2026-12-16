@@ -404,6 +404,15 @@ pub enum Command {
         #[command(flatten)]
         output: Output,
     },
+    /// Say what the session and its Python worker are doing: the state of each
+    /// node, the runs underway, the last messages and where each thread of the
+    /// worker is. For when a node does not finish.
+    Diagnose {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: Output,
+    },
     /// Compute nodes which keep results (`cache` or `persist`) for every
     /// combination of values of their parameters, in the background, without
     /// changing the values of the session: `plexure job fit p=1,2,3 q=0:1:0.25

@@ -52,6 +52,8 @@ pub(crate) const DATABASE: &str = "🗄";
 pub(crate) const RESULT: &str = "👁";
 /// What a node displays while debugging.
 pub(crate) const DEBUG: &str = "🐞";
+/// Asks for a report of diagnostics.
+pub(crate) const DIAGNOSE: &str = "⚕";
 
 /// Picks a file or folder.
 pub(crate) const BROWSE: &str = "📂";
@@ -115,6 +117,7 @@ pub(crate) const ALL: &[&str] = &[
     CACHE,
     DATABASE,
     DEBUG,
+    DIAGNOSE,
     RESULT,
     HOME,
     BACK,

@@ -5,6 +5,7 @@ import base64
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -45,6 +46,7 @@ def start(tmp_path):
             [sys.executable, "-m", "plexure._worker", str(script)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             env=env,
         )
@@ -178,6 +180,37 @@ def test_the_runs_it_has_are_those_received_and_not_yet_reported(start):
     assert receive(worker)["event"] == "failed"
     send(worker, op="underway", id=100)
     assert receive(worker)["runs"] == []
+
+
+def test_a_diagnosis_says_where_the_threads_of_runs_are(start):
+    worker, loaded = start(SLOW)
+    assert loaded["event"] == "loaded"
+    seconds = {"kind": "value", "name": "seconds", "ty": "float", "text": "600"}
+    send(worker, op="run", run=7, node=0, args=[seconds])
+    send(worker, op="diagnose", id=1)
+    answer = receive(worker)
+    assert (answer["event"], answer["id"], answer["runs"]) == ("diagnosed", 1, [7])
+    report = answer["report"]
+    assert "thread 'run 7: slow':" in report
+    assert "thread 'MainThread':" in report
+    assert "no thread computes" not in report
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGUSR1"), reason="no SIGUSR1")
+def test_a_signal_prints_where_the_threads_are(start, tmp_path):
+    worker, loaded = start(SLOW)
+    assert loaded["event"] == "loaded"
+    seconds = {"kind": "value", "name": "seconds", "ty": "float", "text": "600"}
+    send(worker, op="run", run=7, node=0, args=[seconds])
+    send(worker, op="underway", id=1)
+    receive(worker)
+    worker.send_signal(signal.SIGUSR1)
+    stacks = b""
+    deadline = time.monotonic() + 30
+    while b"in slow" not in stacks and time.monotonic() < deadline:
+        stacks += os.read(worker.stderr.fileno(), 65536)
+    assert b"in slow" in stacks
+    assert worker.poll() is None
 
 
 def test_a_result_which_cannot_be_described_in_json_fails_instead_of_never_arriving():

@@ -92,6 +92,9 @@ pub enum Command {
     },
     /// The runs underway, and the latest which ended.
     Runs { tail: usize },
+    /// What the session and its workers are doing, for when something does not
+    /// finish; answered with [`Answer::Done`].
+    Diagnose,
     /// The jobs of the file, or what is done with one.
     Job { action: JobAction },
     /// The scopes of the file, or what is done with one.

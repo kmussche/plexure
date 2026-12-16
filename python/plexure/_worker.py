@@ -11,6 +11,7 @@ import contextlib
 import copy
 import dataclasses
 import enum
+import faulthandler
 import importlib.util
 import inspect
 import io
@@ -1816,11 +1817,43 @@ class Worker:
             self.import_result(request["run"], request["data"])
         elif op == "cancel":
             self.cancel(request["runs"])
+        elif op == "diagnose":
+            self.diagnose(request["id"])
         elif op == "alias":
             self.aliases[request["run"]] = request["of"]
         else:
             for run in request["runs"]:
                 self.forget(run)
+
+    def diagnose(self, id: int) -> None:
+        """Answers ``diagnose``: the runs it has and where each of its threads
+        is. Here, on the thread which reads requests, so that no new thread and no
+        lock of a node's is needed."""
+        runs = sorted(self.underway)
+        frames = sys._current_frames()
+        threads = {thread.ident: thread.name for thread in threading.enumerate()}
+        lines = [f"Python {sys.version.split()[0]}"]
+        if (polars := sys.modules.get("polars")) is not None:
+            with contextlib.suppress(Exception):
+                lines.append(
+                    f"polars {polars.__version__}, {polars.thread_pool_size()} threads"
+                )
+        lines.append(f"runs underway: {', '.join(map(str, runs)) or 'none'}")
+        if self.threads:
+            for run in runs:
+                if not any(name.startswith(f"run {run}:") for name in threads.values()):
+                    lines.append(f"no thread computes run {run}")
+        for ident, frame in frames.items():
+            lines.append(f"thread {threads.get(ident, '(not started by Python)')!r}:")
+            stack = traceback.format_stack(frame, limit=40)
+            lines.extend(line.rstrip("\n") for line in stack)
+        report = _clean("\n".join(lines))
+        self.send({"event": "diagnosed", "id": id, "runs": runs, "report": report})
+
+    def name_thread(self, run: int, node: int) -> None:
+        """So that stacks say which run a thread computes."""
+        if self.threads:
+            threading.current_thread().name = f"run {run}: {self.names[node]}"
 
     def cancel(self, runs: list[int]) -> None:
         for run in runs:
@@ -1878,6 +1911,7 @@ class Worker:
         self.send({"event": "done", "run": run, "output": output})
 
     def load_object(self, run: int, node: int, stored: dict, data: str | None) -> None:
+        self.name_thread(run, node)
         _logging.node.name = self.names[node]
         _logging.node.run = run
         try:
@@ -2124,6 +2158,7 @@ class Worker:
     ) -> None:
         # One at a time for plots, so that nodes can safely use pyplot.
         lock = PLOT_LOCK if self.plots[node] else contextlib.nullcontext()
+        self.name_thread(run, node)
         # What is logged meanwhile is of this node.
         _logging.node.name = self.names[node]
         _logging.node.run = run
@@ -2553,6 +2588,14 @@ def _leave_interrupts_to_plexure() -> None:
     signal.signal(signal.SIGINT, interrupted)
 
 
+def _print_stacks_on_signal() -> None:
+    """``kill -USR1 PID`` prints where each thread is to stderr, also if none of
+    them runs any more. Plexure does so to a worker which does not answer
+    ``diagnose``."""
+    if hasattr(signal, "SIGUSR1") and sys.__stderr__ is not None:
+        faulthandler.register(signal.SIGUSR1, file=sys.__stderr__, all_threads=True)
+
+
 def main() -> None:
     # Keep the protocol channels to ourselves: what the script prints goes to
     # stderr, and it reads nothing from stdin.
@@ -2565,6 +2608,7 @@ def main() -> None:
     os.environ["PLEXURE_WORKER"] = "1"
     use_backend()
     _leave_interrupts_to_plexure()
+    _print_stacks_on_signal()
 
     script = Path(sys.argv[1]).resolve()
     sys.argv = [str(script)]

@@ -1,6 +1,8 @@
 //! A session: the Python worker for a script, and the [`Engine`] deciding what it
 //! computes. Shared by the native app and the web server.
 
+mod diagnose;
+
 use crate::export;
 use crate::results_db;
 use crate::source::{Fingerprint, Source};
@@ -65,6 +67,8 @@ struct Worker {
     child: Child,
     /// Written to the worker by a separate thread, so we never block on it.
     requests: Sender<Request>,
+    /// The last of what it wrote to stderr.
+    stderr: Arc<Mutex<diagnose::Stderr>>,
 }
 
 impl Drop for Worker {
@@ -457,6 +461,10 @@ struct State {
     selections: BTreeMap<String, Vec<SavedSelection>>,
     /// Tells this session apart from others, see [`Snapshot::session`].
     id: u64,
+    /// Who waits for a worker to say what it is doing, by the id of the
+    /// question; see [`Session::diagnose`].
+    diagnoses: BTreeMap<u64, Sender<String>>,
+    next_diagnosis: u64,
     /// The last context the command line made.
     command_context: ContextId,
     /// What the clock of the drivers counts from.
@@ -2766,6 +2774,7 @@ impl Session {
             UiQuery::Doc(q) => reply(UiReply::Doc(self.file_doc(q))),
             UiQuery::Paths(q) => reply(UiReply::Paths(self.browse(q, confined))),
             UiQuery::Database(q) => reply(UiReply::Database(self.database(q, confined))),
+            UiQuery::Diagnose => reply(UiReply::Diagnose(self.diagnose())),
         }
     }
 
@@ -3475,6 +3484,12 @@ impl Inner {
     /// what it wrote to stderr if it never said anything.
     fn event(&self, id: u64, event: Option<Result<Event, String>>, stderr: &str) {
         let mut state = self.lock();
+        if let Some(Ok(Event::Diagnosed { id, report, .. })) = &event {
+            if let Some(waiting) = state.diagnoses.remove(id) {
+                let _ = waiting.send(report.clone());
+            }
+            return;
+        }
         // Only a graph which is going to be shown stops what is underway: a
         // reload which fails leaves the old one as it was.
         if matches!(event, Some(Ok(Event::Loaded { .. })))
@@ -3640,22 +3655,22 @@ fn error_log(log: &mut LogBuffer, message: &str) {
     log.push(session_record(40, "ERROR", message, None));
 }
 
-/// How much of a worker's stderr is kept for error messages.
-const STDERR_TAIL: usize = 16 * 1024;
+/// How much of a worker's stderr is kept for error messages and reports.
+const STDERR_TAIL: usize = 64 * 1024;
 
-/// Passes a worker's stderr (which includes what the script prints) on to ours.
-/// Once it ends, the last part of it is sent to the returned channel.
-fn forward(mut from: ChildStderr) -> Receiver<String> {
+/// Passes a worker's stderr (which includes what the script prints) on to ours,
+/// keeping the last part of it in `kept`. Once it ends, that is sent to the
+/// returned channel.
+fn forward(mut from: ChildStderr, kept: Arc<Mutex<diagnose::Stderr>>) -> Receiver<String> {
     let (done, tail) = channel();
     std::thread::spawn(move || {
-        let mut kept = Vec::new();
         let mut buffer = [0; 4096];
         while let Ok(n @ 1..) = from.read(&mut buffer) {
+            // Kept first: passing it on blocks if nothing reads ours.
+            diagnose::lock(&kept).push(&buffer[..n]);
             let _ = std::io::stderr().write_all(&buffer[..n]);
-            kept.extend_from_slice(&buffer[..n]);
-            kept.drain(..kept.len().saturating_sub(STDERR_TAIL));
         }
-        let _ = done.send(String::from_utf8_lossy(&kept).into_owned());
+        let _ = done.send(diagnose::lock(&kept).since(0));
     });
     tail
 }
@@ -3669,7 +3684,11 @@ fn spawn(inner: &Arc<Inner>, mut command: Command, id: u64) -> std::io::Result<W
         .spawn()?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
-    let stderr = forward(child.stderr.take().expect("stderr is piped"));
+    let kept = Arc::<Mutex<diagnose::Stderr>>::default();
+    let stderr = forward(
+        child.stderr.take().expect("stderr is piped"),
+        kept.clone(),
+    );
 
     let (requests, queue) = channel::<Request>();
     std::thread::spawn(move || {
@@ -3732,5 +3751,6 @@ fn spawn(inner: &Arc<Inner>, mut command: Command, id: u64) -> std::io::Result<W
         id,
         child,
         requests,
+        stderr: kept,
     })
 }

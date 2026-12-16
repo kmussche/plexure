@@ -11,6 +11,7 @@ mod about;
 mod annotation_view;
 mod clear_dialog;
 mod database_view;
+mod diagnose_view;
 mod dock;
 mod docs_view;
 mod file_view;
@@ -363,6 +364,7 @@ pub struct PlexureApp {
     confirm_clear: Option<NodeId>,
     /// The "Database" panel.
     database: database_view::DatabaseView,
+    diagnosis: Option<diagnose_view::Diagnosis>,
     /// The "Jobs" panel.
     jobs: jobs_view::JobsView,
     /// Buttons clicked while drawing the tabs.
@@ -449,6 +451,7 @@ impl Default for PlexureApp {
             setting_rects: Vec::new(),
             confirm_clear: None,
             database: database_view::DatabaseView::default(),
+            diagnosis: None,
             jobs: jobs_view::JobsView::default(),
             requests: Vec::new(),
             contexts: tab_values::Contexts::default(),
@@ -1122,6 +1125,12 @@ impl PlexureApp {
                 UiReply::Search(search) => self.files.receive_search(search),
                 UiReply::Stats(stats) => self.status.stats = Some(stats),
                 UiReply::Database(reply) => self.database.receive(reply),
+                UiReply::Diagnose(report) => {
+                    // Its window may have been closed meanwhile.
+                    if let Some(diagnosis) = &mut self.diagnosis {
+                        diagnosis.receive(report);
+                    }
+                }
                 UiReply::Plugin(data) => {
                     if let Some(plugin) = self
                         .plugins
@@ -1287,6 +1296,7 @@ impl PlexureApp {
         file_picker::show(self, ui.ctx());
         clear_dialog::show(self, ui.ctx());
         database_view::dialog(self, ui.ctx());
+        diagnose_view::show(self, ui.ctx());
         if let Some(window) = &mut self.about
             && !about::show(window, ui.ctx())
         {

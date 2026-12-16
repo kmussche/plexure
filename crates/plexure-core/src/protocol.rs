@@ -221,6 +221,9 @@ pub enum Request {
     /// Say which runs you have, see [`Event::Underway`]: how the engine finds
     /// a run which was sent to a worker and which that has no trace of.
     Underway { id: u64 },
+    /// Say where each of your threads is, for a report of diagnostics, see
+    /// [`Event::Diagnosed`]. Answered by the thread which reads requests.
+    Diagnose { id: u64 },
 }
 
 /// What a successful run returned.
@@ -416,6 +419,13 @@ pub enum Event {
     /// after the event which ends it was written, so that what is missing is
     /// either ended already (that event came before this one) or lost.
     Underway { id: u64, runs: Vec<RunId> },
+    /// The answer to [`Request::Diagnose`]: the runs it has (as for
+    /// `Underway`) and, as text, its threads with their stacks.
+    Diagnosed {
+        id: u64,
+        runs: Vec<RunId>,
+        report: String,
+    },
 }
 
 impl Event {

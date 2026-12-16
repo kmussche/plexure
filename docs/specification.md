@@ -158,6 +158,7 @@ so that a session started again has them.
 | `wait [NODE]` | Waits and prints the status. |
 | `logs [--node] [--level] [--tail N]` | Prints the latest log records of the file. |
 | `runs [--tail N]` | Prints the latest runs which ended and those underway, and how many wait for a place (see "Computation"). |
+| `diagnose` | Prints a report of what the session and its Python workers are doing, for when a node does not finish (see "When something does not finish"). Does not load a changed file first. |
 | `confirm NODE` | Confirms the call the node waits for, its own or upstream. The user should decide this, also when an agent types it. |
 | `cancel NODE` | Asks its run to stop; only of cancellable nodes. Does not load a changed file first. |
 | `resume NODE` | Runs a cancelled node after all. |
@@ -1199,6 +1200,34 @@ worker does not know is **lost**: its request or its answer went missing. It is 
 a warning in the log and computed again, so a node does not stay running for good. There
 is no timeout: a node may run for hours, and a worker which is alive but stuck shows in the
 hover above, not as a lost run.
+
+### When something does not finish
+
+`plexure diagnose` and the "Diagnose" button of the Runs view (in a window, with "Copy
+report" and "Ask again") make a report, which needs no tools on the machine and no
+network. For every file the session keeps it has:
+
+- the runs at once allowed and how many are queued;
+- the runs underway: node, scope, when each started, which worker it was sent to (or
+  that it is held back), whether it was told to stop or is outdated;
+- what is queued or waits for what is upstream of it;
+- the state of every node in every context;
+- the last messages to and from the worker.
+
+Then, for each worker process (also one still importing the file): its process id, the
+runs it counts as underway, and every Python thread with its stack; the thread of a run
+is named after the run and its node. A run which no thread computes is said to be so.
+A worker answers on the thread which reads its requests. One which does not within 5
+seconds (that thread is blocked too, or a native library keeps the interpreter to
+itself) is said so, and is sent `SIGUSR1`, upon which Python prints the stacks of its
+threads to stderr; the report has them. `kill -USR1 PID` does the same by hand, printing
+to the terminal of Plexure (or the log file of a background session). Workers of browser
+nodes in the browser are not part of the report.
+
+The report contains names and lines of the code and paths of files. Nothing is sent
+anywhere: copy it to pass it on.
+
+To tell whether a hang needs two runs at once, start with `--max-runs 1`.
 
 A run which ended is
 - **done**;

@@ -532,6 +532,23 @@ fn runs_which_ended_stay_listed_until_cleared() {
 }
 
 #[test]
+fn a_report_of_diagnostics_is_asked_for_and_shown() {
+    let (mock, mut harness) = connected(sample());
+    harness.get_by_label("Diagnose").click();
+    steps(&mut harness);
+    assert_eq!(mock.0.borrow().diagnoses_asked, 1);
+    harness.get_by_label("asking…");
+
+    mock.0.borrow_mut().diagnoses.push("run 1: `compute`".into());
+    steps(&mut harness);
+    harness.get_by_label("run 1: `compute`");
+    harness.get_by_label("Copy report");
+    harness.get_by_label("Ask again").click();
+    steps(&mut harness);
+    assert_eq!(mock.0.borrow().diagnoses_asked, 2);
+}
+
+#[test]
 fn a_lost_run_is_listed_as_lost() {
     let (mock, mut harness) = connected(sample());
     mock.update(|s| {

@@ -121,6 +121,10 @@ impl MockState {
 
 #[derive(Default)]
 pub struct MockState {
+    /// How many reports of diagnostics were asked for, and those not yet
+    /// delivered.
+    pub diagnoses_asked: usize,
+    pub diagnoses: Vec<String>,
     pub paths: Vec<PathListing>,
     pub engine: Engine,
     /// The contexts the app made, as a session keeps those of a client.
@@ -994,11 +998,17 @@ impl Backend for Mock {
             UiQuery::Doc(query) => self.answer_file_doc(query),
             UiQuery::Paths(query) => self.browse_paths(query),
             UiQuery::Database(query) => self.answer_database(query),
+            UiQuery::Diagnose => self.0.borrow_mut().diagnoses_asked += 1,
         }
     }
     fn poll_replies(&mut self, _: &Context) -> Vec<UiReply> {
         let mut state = self.0.borrow_mut();
         let mut replies = Vec::new();
+        replies.extend(
+            std::mem::take(&mut state.diagnoses)
+                .into_iter()
+                .map(UiReply::Diagnose),
+        );
         replies.extend(
             std::mem::take(&mut state.values)
                 .into_iter()

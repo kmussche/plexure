@@ -160,6 +160,8 @@ pub const UNDERWAY_EVERY: f64 = 5.0;
 /// one which is busy, which is for the user to see.
 const ASKED_AT_MOST: usize = 8;
 
+mod diagnose;
+
 /// An engine and the run times, queries and record texts of its worker.
 pub struct Driver<T> {
     engine: Engine,
@@ -191,6 +193,8 @@ pub struct Driver<T> {
     lanes: Lanes,
     /// What is to be sent besides what the engine asks next.
     outbox: Vec<(Lane, Request)>,
+    /// The last messages to and from the worker, for [`Self::diagnose`].
+    trace: diagnose::Trace,
 }
 
 impl<T: std::fmt::Debug> std::fmt::Debug for Driver<T> {
@@ -224,6 +228,7 @@ impl<T> Driver<T> {
             described: HashSet::new(),
             lanes: Lanes::default(),
             outbox: Vec::new(),
+            trace: diagnose::Trace::default(),
         }
     }
 
@@ -304,6 +309,9 @@ impl<T> Driver<T> {
         let underway: BTreeSet<RunId> = self.engine.underway().into_iter().collect();
         self.sent.retain(|run| underway.contains(run));
         send.extend(self.ask_underway(now));
+        for (_, request) in &send {
+            self.trace.sent(now, request);
+        }
         send
     }
 
@@ -439,7 +447,9 @@ impl<T> Driver<T> {
         send: impl FnOnce(Request) -> bool,
     ) -> Option<(Answer, T)> {
         let id = self.next_id();
-        if send(asked.request(id)) {
+        let request = asked.request(id);
+        self.trace.sent(self.clock, &request);
+        if send(request) {
             self.queries.insert(id, Pending::Asked(asked, token));
             self.query_lanes.insert(id, lane);
             None
@@ -682,6 +692,7 @@ impl<T> Driver<T> {
 
     /// Takes in what the worker said, at `now`.
     pub fn event(&mut self, event: Event, now: f64) -> Handled<T> {
+        self.trace.got(now, &event);
         match event {
             Event::Done { run, output } => {
                 self.engine.done(run, output);
@@ -810,7 +821,10 @@ impl<T> Driver<T> {
                     changed,
                 }
             }
-            other @ (Event::Loaded { .. } | Event::LoadError { .. } | Event::Log { .. }) => {
+            other @ (Event::Loaded { .. }
+            | Event::LoadError { .. }
+            | Event::Log { .. }
+            | Event::Diagnosed { .. }) => {
                 Handled::Unhandled(other)
             }
         }

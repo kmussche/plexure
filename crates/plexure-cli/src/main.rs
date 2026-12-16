@@ -34,6 +34,7 @@ async fn main() -> ExitCode {
         | Command::Metadata { .. }
         | Command::Database { .. }
         | Command::Runs { .. }
+        | Command::Diagnose { .. }
         | Command::Job { .. }
         | Command::Scope { .. }
         | Command::Status { .. }
@@ -98,6 +99,7 @@ async fn main() -> ExitCode {
         | Command::Metadata { .. }
         | Command::Database { .. }
         | Command::Runs { .. }
+        | Command::Diagnose { .. }
         | Command::Job { .. }
         | Command::Scope { .. }
         | Command::Status { .. }
@@ -309,6 +311,7 @@ fn on_session(command: Command) -> Result<u8, String> {
             target,
             output,
         } => client::runs(&target, tail, output.json),
+        Command::Diagnose { target, output } => client::diagnose(&target, output.json),
         Command::Job {
             files: Some(files),
             ..

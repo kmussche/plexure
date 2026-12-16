@@ -200,6 +200,69 @@ fn edits_are_picked_up_and_failures_say_so() {
     assert!(stdout.contains("ZeroDivisionError"), "{stdout}");
 }
 
+/// Starts the model, whose node does not end, and asks for reports until one has
+/// `part`: the node may not have got there yet.
+fn diagnosed(project: &Project, part: &str) -> String {
+    // Waiting for the node ends with the timeout.
+    project.run(&["start", "model.py", "--timeout", "1"]);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let report = project.ok(&["diagnose"]);
+        if report.contains(part) || Instant::now() > deadline {
+            return report;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn diagnose_says_where_a_node_which_does_not_end_is() {
+    let project = Project::new();
+    project.write(
+        "
+import time
+from plexure import node
+
+@node()
+def stuck() -> int:
+    time.sleep(600)
+    return 1
+",
+    );
+    let report = diagnosed(&project, "time.sleep(600)");
+    assert!(report.contains("`stuck`"), "{report}");
+    assert!(report.contains("running (run "), "{report}");
+    assert!(report.contains("sent to the worker"), "{report}");
+    assert!(report.contains(": stuck':"), "{report}");
+    assert!(report.contains("time.sleep(600)"), "{report}");
+    assert!(!report.contains("did not answer"), "{report}");
+}
+
+/// Nothing of a worker whose node keeps the interpreter to itself runs, so that
+/// its stacks are printed by a signal.
+#[cfg(target_os = "linux")]
+#[test]
+fn diagnose_gets_the_stacks_of_a_worker_which_does_not_answer() {
+    let project = Project::new();
+    project.write(
+        "
+import ctypes
+from plexure import node
+
+@node()
+def frozen() -> int:
+    # Unlike ``CDLL``, ``PyDLL`` keeps the GIL.
+    ctypes.PyDLL(None).sleep(600)
+    return 1
+",
+    );
+    let report = diagnosed(&project, "did not answer");
+    assert!(report.contains("did not answer within 5 s"), "{report}");
+    assert!(report.contains("on SIGUSR1"), "{report}");
+    assert!(report.contains("in frozen"), "{report}");
+    assert!(report.contains("running (run "), "{report}");
+}
+
 #[test]
 fn an_idle_session_ends() {
     let project = Project::new();

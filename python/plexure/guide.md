@@ -73,6 +73,8 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
   are computed at once, 2: see "Computation") and `--idle-timeout MINUTES` (240; 0 is
   never): a session ends after that long without commands or runs. A file which fails to
   import keeps its session, so fix it and go on.
+- `diagnose` prints what the session and its Python worker are doing: see "When a node
+  does not finish" under "Computation".
 - `set NAME=VALUE...` names parameters as `status` lists them, or as `node.input`. It
   sets all at once, or nothing if a name or value is wrong. `--unset NAME` takes a
   value away. It waits for what is computed and prints the status. The values go into
@@ -1720,6 +1722,23 @@ def answer(question: float) -> float:
     log.debug("thinking about %s", question)
     return 42.0
 ```
+
+### When a node does not finish
+
+A node has no time limit: it may run for hours. If one stays running which should not,
+"Diagnose" in the Runs tab (or `plexure diagnose`) makes a report: the state of every
+node and run, the last messages between Plexure and Python, and where every thread of
+the Python worker is, with the thread of a run named after its node. "Copy report" puts
+it on the clipboard to pass on; it has names and lines of your code and nothing is sent
+anywhere.
+
+If the worker does not answer (a native library may keep Python to itself), Plexure asks
+it for its stacks with a signal, and you can do so yourself: `kill -USR1 PID`, with the
+process id the report has, prints them to the terminal Plexure was started from.
+
+`--max-runs 1` (or "Runs at once" in the session settings) computes one node at a time,
+which tells whether a hang needs two. `examples/fan_out.py` has many nodes working on one
+data frame at once.
 
 ## Named workers
 
