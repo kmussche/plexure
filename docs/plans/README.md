@@ -34,7 +34,7 @@ While a set is underway, this file has its table (here its one example row):
 | 03 | [No ghost of a zoomed animation](03-animations-leave-no-ghost.md) | S | – | done |
 | 04 | [Directories of "Modules" fold](04-module-directories-fold.md) | S | – | done |
 | 05 | [`confirm` nodes without a result](05-confirm-nodes-without-a-result.md) | S | – | done |
-| 06 | [Find and fix the hanging nodes](06-see-why-a-node-hangs.md) | M | – | ready |
+| 06 | [Find and fix the hanging nodes](06-see-why-a-node-hangs.md) | M | – | done |
 | 07 | [Documentation with contents and search](07-docs-that-can-be-navigated.md) | M | – | ready |
 | 08 | [Unset only until there is a value](08-scopes-always-say-a-value.md) | M | – | ready |
 | 09 | [Tabs follow the scope or are pinned](09-tabs-follow-the-scope.md) | L | 08 | ready |

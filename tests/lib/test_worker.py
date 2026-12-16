@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -38,7 +39,7 @@ def start(tmp_path):
     """Starts a worker for the given source; returns it and its first event."""
     workers = []
 
-    def start(source):
+    def start(source, stderr=None):
         script = tmp_path / "nodebook.py"
         script.write_text(source)
         env = {**os.environ, "PYTHONPATH": str(Path(plexure.__file__).parents[1])}
@@ -46,7 +47,8 @@ def start(tmp_path):
             [sys.executable, "-m", "plexure._worker", str(script)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            # Read by whoever asks for it: else it would fill up.
+            stderr=stderr,
             text=True,
             env=env,
         )
@@ -198,7 +200,7 @@ def test_a_diagnosis_says_where_the_threads_of_runs_are(start):
 
 @pytest.mark.skipif(not hasattr(signal, "SIGUSR1"), reason="no SIGUSR1")
 def test_a_signal_prints_where_the_threads_are(start, tmp_path):
-    worker, loaded = start(SLOW)
+    worker, loaded = start(SLOW, stderr=subprocess.PIPE)
     assert loaded["event"] == "loaded"
     seconds = {"kind": "value", "name": "seconds", "ty": "float", "text": "600"}
     send(worker, op="run", run=7, node=0, args=[seconds])
@@ -211,6 +213,49 @@ def test_a_signal_prints_where_the_threads_are(start, tmp_path):
         stacks += os.read(worker.stderr.fileno(), 65536)
     assert b"in slow" in stacks
     assert worker.poll() is None
+
+
+LITTER = """
+import gc
+import logging
+
+from plexure import node
+
+class Noisy:
+    '''Garbage only the collector finds, which says so when it goes.'''
+
+    def __init__(self):
+        self.me = self
+
+    def __del__(self):
+        logging.getLogger(__name__).warning("gone")
+        Noisy()
+
+@node()
+def litter() -> int:
+    Noisy()
+    gc.set_threshold(1)
+    return 1
+"""
+
+
+def test_a_finalizer_which_logs_while_an_event_is_written_does_not_hang(start):
+    worker, loaded = start(LITTER)
+    assert loaded["event"] == "loaded"
+    # Ends the reading below if the worker no longer writes.
+    guard = threading.Timer(30, worker.kill)
+    guard.start()
+    try:
+        for run in range(1, 101):
+            send(worker, op="run", run=run, node=0, args=[])
+            while True:
+                event = receive(worker)
+                if event["event"] == "done":
+                    assert event["run"] == run
+                    break
+                assert event["event"] == "log"
+    finally:
+        guard.cancel()
 
 
 def test_a_result_which_cannot_be_described_in_json_fails_instead_of_never_arriving():

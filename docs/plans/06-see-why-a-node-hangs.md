@@ -33,3 +33,20 @@ As above; a CLI test of the report.
 
 ## Docs
 Spec "Command line" and "Computation", guide.
+
+## Done
+
+- The reported hang is **not reproduced and not fixed**. Tried without a hang: threads
+  on one polars 1.42.1 frame (2, 4 and 8, also with Python functions inside polars and
+  polars inside those, on 4 cores); 150 rounds of changing a parameter in a headless
+  session with fan-out, logging, printing, progress and `persist`, each with 2 and with 8
+  runs at once. The diagnostics are what is to find it.
+- Fixed one hang found by reading, with its test: a finalizer which logged while the
+  worker wrote a line waited for the lock its own thread held, after which nothing of the
+  worker ran or answered. It stops the whole worker and needs such a finalizer, so it is
+  unlikely to be the one reported.
+- A worker which does not answer is also sent `SIGUSR1` by the session, and its stacks
+  are taken from its stderr into the report (on Linux, where `/proc` says that the signal
+  is caught; else the report says how to send it).
+- The button is in the Runs view and opens a window with the report, to copy.
+- The stress example is `examples/fan_out.py`.

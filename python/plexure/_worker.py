@@ -7,6 +7,7 @@ Every run happens on its own thread. It exits when stdin is closed.
 
 import array
 import base64
+import collections
 import contextlib
 import copy
 import dataclasses
@@ -1728,7 +1729,13 @@ class Worker:
 
     def __init__(self, out) -> None:
         self.out = out
-        self.lock = threading.Lock()
+        # Reentrant, as Python may run a finalizer on the thread which holds it,
+        # which may log, and so send.
+        self.lock = threading.RLock()
+        # Whether the thread holding the lock is in the middle of writing, and
+        # what it was to send meanwhile.
+        self.writing = False
+        self.held: collections.deque[tuple[dict, str, bytes]] = collections.deque()
         self.results: dict[int, Any] = {}
         self.tables: dict[int, Table] = {}
         self.images: dict[int, ArrayImages | PilImage] = {}
@@ -1973,14 +1980,32 @@ class Worker:
         """A line of JSON, followed by ``data`` if the line says how much."""
         if data:
             event = {**event, "bytes": len(data)}
-        line = self.encode(event)
+        self.write(event, self.encode(event), data)
+        # Only those there now: writing them may make more, without end.
+        for _ in range(len(self.held)):
+            try:
+                later = self.held.popleft()
+            except IndexError:
+                break
+            self.write(*later)
+
+    def write(self, event: dict, line: str, data: bytes) -> None:
         with self.lock:
-            self.out.write(line + "\n")
-            self.out.flush()
-            if data:
-                self.out.buffer.write(data)
-                self.out.buffer.flush()
-            self.sent(event)
+            # Only this thread can find it set: by a finalizer which ran while it
+            # was writing. What that sends waits, so as not to get in between.
+            if self.writing:
+                self.held.append((event, line, data))
+                return
+            self.writing = True
+            try:
+                self.out.write(line + "\n")
+                self.out.flush()
+                if data:
+                    self.out.buffer.write(data)
+                    self.out.buffer.flush()
+                self.sent(event)
+            finally:
+                self.writing = False
 
     def load(self, script: Path) -> bool:
         try:
