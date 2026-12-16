@@ -56,7 +56,7 @@ Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow, tifff
 ### User interface
 
 - Control has four sections: Scopes (see below), Parameters (hover a name for its type, limits
-  and documentation), Nodes, a row per node, and Tabs, the result tabs in the colour of their
+  and documentation), Nodes, a row per node, and Tabs, the pinned result tabs in the colour of their
   scope (click to bring one to the front, drag it onto a scope to move it). "↺ Reset" gives all parameters their current
   defaults again (below another scope it takes every value from above). "Parameter nodes" hides the rows of nodes returning a `Parameter`.
   The ⚙ at the right of "Nodes" chooses what each row has besides the value: the button
@@ -118,27 +118,32 @@ the file.
 
 ### Values per tab
 
-A table, image, plot or value tab is a leaf of the tree: it is made below the scope shown
-when you open it and stays there. It sets nothing at first, and shows its node with the
-values of its scope. It can fix parameter values for itself, to see a node with other values
-next to the others (the same plot for two `method`s, say):
+A table, image, plot or value tab **follows** the scope shown: select another scope and it
+shows its node there. What you do in it (selecting a row, a plot's setter, Recompute) is
+done in that scope. Pin a tab to keep it in one scope, or with values of its own, to see a
+node with other values next to the others (the same plot for two `method`s, say):
 
-- "📌 Values" in the bar at the top of the tab lists the parameters the result depends
-  on, with the same controls. Set one to fix it in this tab; the title says how many values
-  are fixed (`curves 📌1`) and hovering the tab lists them. What is not fixed follows the
-  scope the tab is below.
+- "📌 Pin" in the bar at the top of the tab keeps it in the scope shown now; press it again
+  to follow the scope shown again. The buttons of Nodes open following tabs; pinned ones are
+  listed in the Tabs section of Control.
+- "📌 Pin values" lists the parameters the result depends on, with the same controls, and
+  pins the tab. Set one to fix it in this tab; the title says how many values are fixed
+  (`curves 📌1`) and hovering the tab lists them. What is not fixed follows the scope the
+  tab is pinned to.
 - Right-click a tab to give it a title ("Title", then Enter; "Reset title" brings back the
-  node's name) or to move it below another scope ("Move to scope…"). With several scopes
-  the title says which one (`curves · tuning`) and the tab is tinted with the scope's
-  colour, shown as a dot in the path above the parameters.
+  node's name) or to pin it to another scope ("Pin to scope…", "Move to scope…"). With
+  several scopes a pinned tab's title says which one (`curves · tuning`) and it is tinted
+  with the scope's colour, shown as a dot in the path above the parameters. Sort, zoom and
+  plot settings are the tab's, the same in every scope.
 - "Duplicate tab" (🗐 in that bar, or right-click the tab) opens another tab of the same
-  node with the values in effect fixed, ready to be changed: one node, several tabs.
-  Closing a tab drops its values.
-- Recompute, Confirm and Run in the bar and selecting a row (it fixes what the row selects
-  in the tab) act with the values of the tab; what callbacks of an interactive plot set
-  goes to the scope the tab is below, so that it reaches all its tabs. Editing metadata
+  node, pinned, with the values in effect fixed, ready to be changed: one node, several tabs.
+  Closing a tab drops its pin and values.
+- In a pinned tab, Recompute, Confirm and Run in the bar and selecting a row (it fixes what
+  the row selects in the tab) act with the values of the tab; what callbacks of an
+  interactive plot set goes to the scope the tab shows, so that it reaches all its tabs.
+  Editing metadata
   works in every tab (it edits the records of the key values the tab has); a tab shows what
-  the node displayed with its values if debug display is on in the scope it is below.
+  the node displayed with its values if debug display is on in the scope it shows.
 - What does not depend on the values a tab fixes is not computed again for it. The values
   are kept per file; one of a parameter which is gone is dropped (⚠ in the bar).
 - Drag tabs to dock them elsewhere. "View" shows and hides the panels and the file

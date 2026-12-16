@@ -7,9 +7,11 @@
 //! like), so that nothing of them is kept here but which one the inputs show
 //! ([`Scopes::selected`], kept with the file) and the one just asked for.
 //!
-//! A tab with a result is a leaf scope, a context of the session below the scope
-//! it was opened from ([`crate::tab_values`]); it stays there whatever is
-//! selected later, until the user moves it ("Move to scope…" in its menu).
+//! A tab with a result is a leaf scope, a context of the session below a scope
+//! ([`crate::tab_values`]): below the selected one, which it follows, or below
+//! the one the user pinned it to ("Move to scope…" in its menu moves it). The
+//! outputs open and close the following tabs, the Tabs section lists the pinned
+//! ones.
 //!
 //! A scope is addressed as the session has the client name it: the main scope
 //! (`Default` unless the user changed that) is [`ROOT_CONTEXT`], as it is of
@@ -18,7 +20,6 @@
 use crate::PlexureApp;
 use crate::dock::Tab;
 use crate::icons;
-use crate::tab_values::{Fixed, FixedValues};
 use crate::value_view::Target;
 use egui::containers::menu::SubMenuButton;
 use egui::{RichText, Ui};
@@ -325,63 +326,73 @@ impl PlexureApp {
         format!("scope {n}")
     }
 
-    /// Sets the scope a tab is in (and so makes the session move its context).
+    /// Pins a tab to a scope (and so makes the session move its context).
     pub(crate) fn move_tab_to(&mut self, tab: &Tab, scope: ScopeId) {
         if let Some(fixed) = self.fixed_mut(tab) {
             fixed.scope = Some(scope);
         }
     }
 
-    /// The tab of what `tab` shows in the scope the inputs show: the first one
-    /// opened there, else a closed one of that, else a new one; with the [`Fixed`] it is to start with (it is only used if the
-    /// tab is not open).
-    pub(crate) fn in_scope(&self, tab: Tab) -> (Tab, Option<Fixed>) {
-        let scope = self.selected_scope().map(|s| s.id);
-        let same = |a: &Target, b: &Target| {
-            (&a.node, &a.path, &a.label, a.stored) == (&b.node, &b.path, &b.label, b.stored)
-        };
-        // Instance, whether open, and the scope of the views of that thing.
-        let taken: Vec<(u32, bool, Option<ScopeId>)> = match &tab {
+    /// The views of what `tab` shows: the instance of each, whether it is open
+    /// and the scope it is pinned to.
+    pub(crate) fn views_of(&self, tab: &Tab) -> Vec<(u32, bool, Option<ScopeId>)> {
+        match tab {
             Tab::Table(target) => (self.tables.iter())
-                .filter(|(t, _)| same(t, target))
+                .filter(|(t, _)| same_result(t, target))
                 .map(|(t, v)| (t.instance, v.open, v.fixed.scope))
                 .collect(),
             Tab::Image(target) => (self.images.iter())
-                .filter(|(t, _)| same(t, target))
+                .filter(|(t, _)| same_result(t, target))
                 .map(|(t, v)| (t.instance, v.open, v.fixed.scope))
                 .collect(),
             Tab::Value((node, _)) => (self.trees.iter())
                 .filter(|((n, _), _)| n == node)
                 .map(|((_, i), v)| (*i, v.open, v.fixed.scope))
                 .collect(),
-            _ => return (tab, None),
-        };
-        let open_here = taken
-            .iter()
-            .filter(|(_, open, s)| *open && *s == scope)
-            .map(|(i, ..)| *i)
-            .min();
-        let closed = taken
-            .iter()
-            .filter(|(_, open, ..)| !*open)
-            .map(|(i, ..)| *i)
-            .min();
-        let instance =
-            open_here
-                .or(closed)
-                .unwrap_or_else(|| match taken.iter().any(|(i, ..)| *i == 0) {
-                    false => 0,
-                    true => taken.iter().map(|(i, ..)| *i).max().unwrap_or(0) + 1,
-                });
-        let tab = match tab {
+            _ => Vec::new(),
+        }
+    }
+
+    /// The tab of what `tab` shows which follows the selected scope: the one
+    /// which is open, else a closed one, else a new one.
+    pub(crate) fn following_tab(&self, tab: Tab) -> Tab {
+        let instance = instance_for(&self.views_of(&tab), None, 0);
+        match tab {
             Tab::Table(target) => Tab::Table(Target { instance, ..target }),
             Tab::Image(target) => Tab::Image(Target { instance, ..target }),
             Tab::Value((node, _)) => Tab::Value((node, instance)),
             other => other,
-        };
-        let fixed = Fixed::with(FixedValues::new(), scope);
-        (tab, Some(fixed))
+        }
     }
+}
+
+/// Whether two targets show the same thing, whichever their instance.
+pub(crate) fn same_result(a: &Target, b: &Target) -> bool {
+    (&a.node, &a.path, &a.label, a.stored) == (&b.node, &b.path, &b.label, b.stored)
+}
+
+/// The instance of the tab to show a thing in, pinned to `pin` or following:
+/// of its `views` (see [`PlexureApp::views_of`]) the open one which is pinned
+/// so, `preferred` if it is, else `preferred` or another which is closed, else
+/// a new one.
+pub(crate) fn instance_for(
+    views: &[(u32, bool, Option<ScopeId>)],
+    pin: Option<ScopeId>,
+    preferred: u32,
+) -> u32 {
+    let open_so = |v: &&(u32, bool, Option<ScopeId>)| v.1 && v.2 == pin;
+    let at = |v: &&(u32, bool, Option<ScopeId>)| v.0 == preferred;
+    if views.iter().filter(open_so).any(|v| at(&v)) {
+        return preferred;
+    }
+    if let Some(found) = views.iter().filter(open_so).map(|v| v.0).min() {
+        return found;
+    }
+    if !views.iter().any(|v| v.0 == preferred && v.1) {
+        return preferred;
+    }
+    let closed = views.iter().filter(|v| !v.1).map(|v| v.0).min();
+    closed.unwrap_or_else(|| views.iter().map(|v| v.0).max().map_or(0, |i| i + 1))
 }
 
 /// What is dragged onto a scope of the tree: a scope of it, or a tab of the
@@ -595,7 +606,7 @@ fn drop_on(app: &mut PlexureApp, ui: &Ui, row: &egui::Response, id: ScopeId) {
     }
 }
 
-/// The result tabs of this UI with their scope, in the order of the scopes
+/// The pinned result tabs of this UI with their scope, in the order of the scopes
 /// tree, by title within a scope.
 fn result_tabs(app: &PlexureApp) -> Vec<(Tab, ScopeId, String)> {
     let tables = (app.tables.iter())
@@ -620,11 +631,11 @@ fn result_tabs(app: &PlexureApp) -> Vec<(Tab, ScopeId, String)> {
     tabs
 }
 
-/// The body of the Tabs section: a row per result tab.
+/// The body of the Tabs section: a row per pinned result tab.
 pub(crate) fn tabs(app: &mut PlexureApp, ui: &mut Ui) {
     let tabs = result_tabs(app);
     if tabs.is_empty() {
-        ui.weak("No result tabs open");
+        ui.weak("No pinned tabs").on_hover_text("Pin a result tab to keep it in a scope");
     }
     for (tab, scope, title) in tabs {
         tab_row(app, ui, &tab, scope, &title);
@@ -918,15 +929,19 @@ fn name_row(app: &mut PlexureApp, ui: &mut Ui, depth: usize) {
 
 /// In the menu of a result tab: a submenu to move it to another scope.
 pub(crate) fn move_tab_entry(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
-    let Some(here) = app.fixed(tab).and_then(|f| f.scope) else {
+    let Some(here) = app.fixed(tab).map(|f| f.scope) else {
         return;
     };
-    let button = egui::Button::new(format!("{} Move to scope…", icons::FORWARD))
+    let entry = match here {
+        Some(_) => "Move to scope…",
+        None => "Pin to scope…",
+    };
+    let button = egui::Button::new(format!("{} {entry}", icons::FORWARD))
         .right_text(SubMenuButton::arrow_atom(None));
     let (response, inner) = SubMenuButton::from_button(button).ui(ui, |ui| {
         let mut chosen = None;
         for (scope, depth) in app.scope_tree() {
-            let on = scope.id == here;
+            let on = Some(scope.id) == here;
             let path = scope.path.clone();
             ui.horizontal(|ui| {
                 ui.add_space(12.0 * depth as f32);

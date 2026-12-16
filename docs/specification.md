@@ -1062,56 +1062,69 @@ another one. A tab whose node is gone after a reload stays, saying so.
 
 ### Values per tab
 A table, image, plot or value tab is a **leaf scope** (see "Scopes"): it shows its node
-from a context of its own, which takes every value from the scope it was opened from and
-the scopes above, and sets only what the tab fixes, nothing at first. One node can so be
-seen with other values side by side (the same plot for two `method`s, say). Tabs of stored
-results and of what a node displayed have no values of their own.
+from a context of its own, which takes every value from a scope and the scopes above it,
+and sets only what the tab fixes, nothing at first. A tab **follows** the selected scope
+(of Control) or is **pinned** to one. One node can so be seen with other values side by
+side (the same plot for two `method`s, say). Tabs of stored results always follow and
+have no values of their own; those of what a node displayed follow or are pinned, and have
+no values either.
 
-- The bar at the top of such a tab says what it fixes (or "as in the parameters" while there
-  is one scope, else "as in NAME") and has "📌 Values", which lists the parameters the
-  node's result may depend on (whichever branches are chosen), each with a control like
+- **Following** is the default: the tab shows its node in whatever scope is selected, and
+  changes with the selection. **What is done in a following tab is done in the selected
+  scope**: selecting a row sets what it selects there, a plot's setter too, and so
+  Recompute, Confirm and Run act there.
+- **"📌 Pin"** in the bar at the top of the tab keeps it in the scope selected now,
+  whatever is shown later; again, the tab follows the selected scope again and drops the
+  values it fixed. It is there while there are several scopes or parameters to fix.
+- **"📌 Pin values"** beside it pins the tab (to the scope shown, if it followed) and lists
+  the parameters the node's result may depend on (whichever branches are chosen), each with a control like
   that of the parameters, whose three states are those of "Scopes" with the tab's scope as
   the parent: it takes the scope's value ("Use parent"), is fixed to no value, or is fixed
-  to a value. "Set a value" fixes the value it has.
-- **Where a tab is.** It is made below the scope shown (selected in Control) when it is opened and
-  stays there, whatever is shown later. "Move to scope…" in its context menu puts it below
-  another scope, and so does dragging it from the Tabs section of Control onto a scope of the
-  tree. Opening the same thing again from another scope is another tab. Nothing is below a
-  tab. Deleting its scope moves it to the scope above (see "Scopes of the session").
-- **Titles.** A result tab has a short title: its icon, the node, ` · scope` (the scope's
-  own name, while there are several scopes), ` 📌n` (the number of values it fixes) if it
-  fixes any, and ` (k)` for a duplicate with neither: `📈 spectrum · tuning 📌3`. It is cut
-  at 40 characters with "…". Hovering the tab shows everything: the node and what it is
-  (table, plot, image, value), `Scope: Default/tuning` (the path), `Fixed values:
-  frequency=2, method=fft`, and `Duplicate 2 of this result`. The context menu of the tab
+  to a value. "Set a value" fixes the value it has. The bar says what the tab fixes (or
+  "as in the parameters" while there is one scope, else "as in NAME").
+- **Which tab the outputs open.** The buttons of Nodes open, show and close the following
+  tab of a thing; a pinned one stays as it is, and they open another beside it. Pinned tabs
+  are reached from the Tabs section of Control. "Pin to scope…" (of a following tab) and
+  "Move to scope…" (of a pinned one) in the context menu of a tab pin it to another scope,
+  and so does dragging it from the Tabs section onto a scope of the tree. Nothing is below
+  a tab. Deleting the scope a tab is pinned to moves it to the scope above (see "Scopes of
+  the session").
+- **Titles.** A result tab has a short title: its icon and the node; a pinned one also
+  ` · scope` (the scope's own name, while there are several scopes), ` 📌n` (the number of
+  values it fixes) if it fixes any, or ` 📌` with neither mark; and ` (k)` to tell
+  duplicates apart which have no other mark: `📈 spectrum · tuning 📌3`. It is cut at 40
+  characters with "…". Hovering the tab shows everything: the node and what it is (table,
+  plot, image, value), `Pinned to scope: Default/tuning` (the path) or "Follows the
+  selected scope", `Fixed values: frequency=2, method=fft`, and `Duplicate 2 of this
+  result`. Sort, zoom and plot settings are the tab's, the same in every scope. The context menu of the tab
   has a field "Title" (Enter applies) and "Reset title": a title the user gave replaces
   the name of the node, and the marks stay, so that tabs of other values are still told
   apart. It is kept with the tab across restarts; "Duplicate tab" does not copy it. Panels
   and plugin tabs keep their titles.
-- **Colours.** A tab has a background tinted with the colour of its scope (a hue from its
-  id, shown as a dot before the name in the path above the parameters) while there are
+- **Colours.** A pinned tab has a background tinted with the colour of its scope (a hue from
+  its id, shown as a dot before the name in the path above the parameters) while there are
   several scopes; with one, a tab which fixes values has a neutral tint and others none.
   Only the tab itself is tinted, not its contents.
 - "Duplicate tab" (🗐 in the bar, or in the context menu of the tab) opens another tab of
-  the same thing in the same scope, with the values in effect in the first fixed and shown
-  to be changed. Tabs of one thing are told apart by a number, which the title of a
+  the same thing, pinned to the scope the first shows, with the values in effect there fixed
+  and shown to be changed. Tabs of one thing are told apart by a number, which the title of a
   duplicate without scope marks or values has: `curves (2)`. **Closing a tab drops its
   values** and its context; opened again it has none.
 - What does not depend on the values a tab fixes is shared with the scope, not computed
   again. A value its context refuses (see "Limits, choices and defaults") leaves the
   parameter without a value there, said in its field.
-- What is done in the tab acts in its context: the bar of every result tab, also of one
-  with no parameters to fix, has Recompute, Confirm when the
-  node waits for that there, and Run when it was cancelled there; selecting a row (see
-  "Selecting from results") sets what the row selects in the tab, which so fixes those
-  values; what callbacks of an interactive plot set (`setter`) is set in the scope the tab
-  is below, so that it reaches the other tabs of that scope too. Editing metadata
+- The bar of every result tab, also of one with no parameters to fix, has Recompute,
+  Confirm when the node waits for that there, and Run when it was cancelled there. What is
+  done in a pinned tab acts in its own context: selecting a row (see "Selecting from
+  results") sets what the row selects in the tab, which so fixes those values; what
+  callbacks of an interactive plot set (`setter`) is set in the scope the tab shows, so that
+  it reaches the other tabs of that scope too. Editing metadata
   ("Annotations" of an image tab) edits the records of the key values the tab has, whatever
   its scope.
-- Tabs are kept per file across restarts and reloads with their scope (by id) and their
-  values by the name and type of the parameter (see "Keeping state"). One whose parameter
-  is gone is dropped, with a warning (⚠) in the bar. One whose scope is gone is below
-  the scope shown.
+- Tabs are kept per file across restarts and reloads with the scope they are pinned to (by
+  id) and their values by the name and type of the parameter (see "Keeping state"). A value
+  whose parameter is gone is dropped, with a warning (⚠) in the bar. A tab whose scope is
+  gone is pinned to the scope shown.
 
 ### Scopes
 The scopes of the session (see "Scopes of the session") are shown and edited in the Scopes
@@ -1136,12 +1149,13 @@ the tree is the session's, the same in every UI.
   with the jobs named). "+ New scope" below the
   tree makes one at the top, and "+ Scope" in the header of Parameters one below the scope
   shown.
-- The **Tabs** section (open at first) lists the table, image, plot and value tabs of this
-  UI, each with a dot of its scope's colour and its title (see "Values per tab"), in the
-  order of the tree and by title within a scope; the scope's path on hover, and the tab in
-  view strong. The tabs of other UIs are not shown. A click brings a tab to the front,
-  dragging it onto a scope of the tree moves it there, and its context menu has "Move to
-  scope…" and "Close". Without such tabs it says so.
+- The **Tabs** section (open at first) lists the pinned table, image, plot and value tabs of
+  this UI, each with a dot of its scope's colour and its title (see "Values per tab"), in
+  the order of the tree and by title within a scope; the scope's path on hover, and the tab
+  in view strong. The tabs of other UIs are not shown, nor are following ones, which the
+  outputs open. A click brings a tab to the front, dragging it onto a scope of the tree
+  moves it there, and its context menu has "Move to scope…" and "Close". Without pinned
+  tabs it says so.
 - While there are several scopes, a line above the parameters says which is shown ("Values
   of Default/tuning").
 - Each parameter's control says which of **three things** the scope shown does, also while
@@ -1164,8 +1178,8 @@ the tree is the session's, the same in every UI.
   said anything about yet, or returned `None` for, only what the scope sets can be taken
   back. A value which is set otherwise, as by selecting a row, is set in the scope.
 - The outputs show the nodes as computed with the scope's values, and what is done there
-  (Recompute, Confirm, Run, opening a tab) is done in the scope. A tab opened from a scope
-  is below it (see "Values per tab").
+  (Recompute, Confirm, Run) is done in the scope. A tab follows the scope shown unless it
+  is pinned to one (see "Values per tab").
 - Debug display is turned on for a node in the scope shown (see "Debug display"), and holds
   below it; where it is inherited the entry is disabled, saying where it was turned on.
   The browser nodes computed by browsers are of the main scope.
@@ -1469,7 +1483,7 @@ Kept per file (by its full path), also while another file is shown:
 - the docking layout: where the tabs and floating windows are, their sizes and which
   tab of each group is in front;
 - which table, image, plot and value tabs are open, including those of what nodes displayed,
-  and the scope it is below and the parameter values it fixes (see "Values per tab");
+  and the scope it is pinned to and the parameter values it fixes (see "Values per tab");
 - which scope Control shows (see "Scopes"; the scopes themselves are the session's);
 - how each plot is shown, as chosen in the bar of its tab;
 - what is viewed in them: sort order, hidden columns, widths, row numbers and first row of a table; index,
@@ -1799,7 +1813,7 @@ while debug display is on).
 ### Showing it
 The values of a run are the children of one structured value (see "Structured values"),
 named by their labels, which the 🐞 button under the node in Nodes shows in a tab titled
-"🐞 <node> displays", a tab like others: below the scope shown when it was opened, and showing
+"🐞 <node> displays", a tab like others: following the scope shown or pinned to one, and showing
 what the node displayed with the values of its context. Data frames, images and plots in it
 have buttons which open tabs, as those in results do (and as the rows under the node do).
 The tab shows nothing else of the node.
@@ -2230,7 +2244,7 @@ scope (see "Scopes" and "Values per tab").
 | Context | Made by | Below | Seen in snapshots |
 | --- | --- | --- | --- |
 | Scope of the session | the session, one per scope | the scope above it, else the engine's root | everyone's (`scopes`) |
-| Tab | the UI, while the tab is open, also with no values of its own | the scope it was opened from | of that UI |
+| Tab | the UI, while the tab is open, also with no values of its own | the selected scope, or the one it is pinned to | of that UI |
 | `show --with`, `--scope` | the command line, for one command | the scope named, else the main scope | no |
 | Job combination | the session, until its targets settled | the scope of the job | no (the job's status is) |
 | Hidden, for overrides | the engine, while a node needs it | the context of the node taking the input | no |

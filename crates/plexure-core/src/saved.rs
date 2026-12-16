@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 /// Version of everything that is stored. Stored data of any other version is
 /// discarded, all but the entry [`SETTINGS_KEY`], so increase this whenever the
 /// meaning or shape of something stored changes.
-pub const SCHEMA_VERSION: u32 = 53;
+pub const SCHEMA_VERSION: u32 = 54;
 
 /// The key of the entry of a UI's settings, which the stores keep when they
 /// discard another [`SCHEMA_VERSION`]. A UI reads it field by field, so a field

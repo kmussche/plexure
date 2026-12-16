@@ -11,7 +11,7 @@
 
 use crate::live_view::{first_line, image_button, table_button, warning_symbol};
 use crate::persist::pairs;
-use crate::scopes::ScopeId;
+use crate::scopes::{ScopeId, instance_for, same_result};
 use crate::spinner::spinner;
 use crate::tab_values::{Fixed, FixedValues};
 use crate::{PlexureApp, Request, image_view, table_view, updating_overlay};
@@ -756,6 +756,7 @@ fn details(tree: &mut Tree<'_>, ui: &mut Ui, item: &Item, path: Path, label: &st
     if let Some(error) = &item.image_error {
         warning_symbol(ui).on_hover_text(format!("Cannot show this as an image: {error}"));
     }
+    // In the tab pinned or following as this one is.
     let target = || Target {
         node: tree.node.to_owned(),
         path,
@@ -766,7 +767,12 @@ fn details(tree: &mut Tree<'_>, ui: &mut Ui, item: &Item, path: Path, label: &st
     // Shown with the values of the tab.
     let values = Some(Fixed::with(tree.fixed.clone(), tree.scope));
     if item.table.is_some() {
-        let target = target();
+        let mut target = target();
+        let views: Vec<_> = (tree.tables.iter())
+            .filter(|(t, _)| same_result(t, &target))
+            .map(|(t, v)| (t.instance, v.open, v.fixed.scope))
+            .collect();
+        target.instance = instance_for(&views, tree.scope, tree.instance);
         let open = tree.tables.get(&target).is_some_and(|t| t.open);
         let requests = &mut *tree.requests;
         if table_button(ui, open, requests, tree.table_buttons, target)
@@ -775,7 +781,12 @@ fn details(tree: &mut Tree<'_>, ui: &mut Ui, item: &Item, path: Path, label: &st
             request.fixed.clone_from(&values);
         }
     } else if let Some(image) = &item.image {
-        let (target, figure) = (target(), image.figure);
+        let (mut target, figure) = (target(), image.figure);
+        let views: Vec<_> = (tree.images.iter())
+            .filter(|(t, _)| same_result(t, &target))
+            .map(|(t, v)| (t.instance, v.open, v.fixed.scope))
+            .collect();
+        target.instance = instance_for(&views, tree.scope, tree.instance);
         let open = tree.images.get(&target).is_some_and(|i| i.open);
         let requests = &mut *tree.requests;
         if image_button(ui, open, requests, tree.image_buttons, target, figure)

@@ -1200,7 +1200,7 @@ fn interactive(
         return;
     }
     view.live = Some(live);
-    let setters = app.setter_context(view.fixed.scope);
+    let setters = app.setter_context(app.scope_of(&view.fixed));
     if let Some(mut query) = query
         && let Some(backend) = &mut app.backend
     {

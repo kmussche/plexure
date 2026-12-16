@@ -1,10 +1,11 @@
 //! Tabs as leaves of the tree of scopes. A table, image, plot or value tab is a
-//! scope of its own, a leaf below the scope it was opened from ([`crate::scopes`]):
-//! it shows its node from a context of the session ("Contexts" in the
-//! specification) which sets the parameter values the tab fixes and takes all
-//! others from its scope, and those above it. A tab sets nothing at first;
-//! "📌 Values" sets values in it. Tabs are told apart by [`Target::instance`], so
-//! that one node can be open in several, each with other values.
+//! scope of its own, a leaf below a scope ([`crate::scopes`]): it shows its node
+//! from a context of the session ("Contexts" in the specification) which sets
+//! the parameter values the tab fixes and takes all others from that scope, and
+//! those above it. A tab **follows** the selected scope, until the user **pins**
+//! it to one ("📌 Pin", or "📌 Pin values", which also sets values in it). Tabs
+//! are told apart by [`Target::instance`], so that one node can be open in
+//! several, each in another scope or with other values.
 //!
 //! The app works out which contexts it needs from the open tabs every frame
 //! ([`PlexureApp::sync_contexts`]) and tells the session what differs from what it
@@ -13,9 +14,10 @@
 //! browsers compute, in the main scope and with no values, is shown from the main
 //! scope itself, where the browser computes it.
 //!
-//! What the user does in such a tab acts in its context: Recompute, Confirm,
-//! Resume, selecting a row (which fixes what it sets), editing metadata.
-//! Debug display is of the main scope only.
+//! What the user does in a pinned tab acts in its context: Recompute, Confirm,
+//! Resume, selecting a row (which fixes what it sets), editing metadata. In a
+//! following tab it acts in the selected scope
+//! ([`PlexureApp::acting_context`]).
 
 use crate::parameter_state::Inherited;
 use crate::dock::Tab;
@@ -27,7 +29,7 @@ use crate::{PlexureApp, Request, icons, live_view};
 use egui::{Context, Ui};
 use plexure_core::{
     ContextId, Graph, NodeAnnotations, NodeId, NodeState, Param, ParamKey, ParamState,
-    ROOT_CONTEXT, RunContext, Selected, Snapshot, UiAction,
+    ROOT_CONTEXT, RunContext, ScopeSnapshot, Selected, Snapshot, UiAction,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -55,9 +57,9 @@ const LATELY: usize = 8;
 pub(crate) struct Fixed {
     #[serde(with = "pairs")]
     pub values: FixedValues,
-    /// The scope the tab is a leaf of: the values it does not fix are those of
-    /// that scope. `None` until the tab is first told to the session, when it is
-    /// the scope the inputs show.
+    /// The scope the tab is pinned to: the values it does not fix are those of
+    /// that scope. `None` while it follows the selected one, and then it fixes
+    /// none.
     pub scope: Option<ScopeId>,
     /// A title the user gave the tab instead of the name of the node; the
     /// marks for scope and values stay.
@@ -89,6 +91,18 @@ impl Fixed {
         }
     }
 
+    pub fn pinned(&self) -> bool {
+        self.scope.is_some()
+    }
+
+    /// Makes the tab follow the selected scope again, without values of its own.
+    fn unpin(&mut self) {
+        self.scope = None;
+        self.values.clear();
+        self.dropped.clear();
+        self.editing = false;
+    }
+
     /// With `values`, shown to be changed.
     fn to_change(values: FixedValues, scope: Option<ScopeId>) -> Self {
         Self {
@@ -97,15 +111,12 @@ impl Fixed {
         }
     }
 
-    /// What closing the tab does: its values and title go with it, and its
-    /// scope, which a tab opened again gets anew.
+    /// What closing the tab does: its pin, values and title go with it, so that
+    /// a tab opened again follows the selected scope.
     pub fn close(&mut self) {
-        self.scope = None;
-        self.values.clear();
+        self.unpin();
         self.title = None;
         self.id = None;
-        self.dropped.clear();
-        self.editing = false;
     }
 }
 
@@ -273,8 +284,9 @@ fn icon_and_name(app: &PlexureApp, tab: &Tab) -> Option<(String, String)> {
 }
 
 /// The short title of a table, image or value tab: its icon, its name (or
-/// the title the user gave it), ` · scope` while there are several scopes,
-/// ` 📌n` for the values it fixes, and ` (k)` for a duplicate with neither. At
+/// the title the user gave it); of a pinned one ` · scope` while there are
+/// several scopes and ` 📌n` for the values it fixes, or ` 📌` with neither;
+/// and ` (k)` to tell duplicates apart which neither does. At
 /// most [`TITLE_LENGTH`] characters.
 pub(crate) fn short_title(app: &PlexureApp, tab: &Tab) -> Option<String> {
     let (icon, name) = icon_and_name(app, tab)?;
@@ -284,10 +296,21 @@ pub(crate) fn short_title(app: &PlexureApp, tab: &Tab) -> Option<String> {
     let scope = scope.map(|s| format!(" · {}", app.scope_name(Some(s))));
     let values = fixed.map(|f| f.values.len()).filter(|n| *n > 0);
     let values = values.map(|n| format!(" {}{n}", icons::PIN));
-    let marks = match (scope, values) {
-        (None, None) if instance(tab) > 0 => format!(" ({})", instance(tab) + 1),
-        (scope, values) => scope.unwrap_or_default() + &values.unwrap_or_default(),
+    let pinned = fixed.is_some_and(Fixed::pinned);
+    let plain = scope.is_none() && values.is_none();
+    let mut marks = scope.unwrap_or_default() + &values.unwrap_or_default();
+    if pinned && plain {
+        marks = format!(" {}", icons::PIN);
+    }
+    // A following tab is numbered only next to another one of the same.
+    let twin = || {
+        app.views_of(tab)
+            .iter()
+            .any(|&(i, open, scope)| open && scope.is_none() && i != instance(tab))
     };
+    if plain && instance(tab) > 0 && (pinned || twin()) {
+        marks += &format!(" ({})", instance(tab) + 1);
+    }
     Some(cut(&format!("{icon} {name}{marks}"), TITLE_LENGTH))
 }
 
@@ -313,7 +336,9 @@ pub(crate) fn details(app: &PlexureApp, tab: &Tab) -> Option<String> {
     let mut lines = vec![format!("{name} ({kind})")];
     let fixed = app.fixed(tab);
     if let Some(scope) = fixed.and_then(|f| f.scope).and_then(|s| app.scope(s)) {
-        lines.push(format!("Scope: {}", scope.path));
+        lines.push(format!("Pinned to scope: {}", scope.path));
+    } else if app.several_scopes() {
+        lines.push("Follows the selected scope".to_owned());
     }
     if let Some(fixed) = fixed.filter(|f| !f.values.is_empty()) {
         lines.push(format!("Fixed values: {}", summary(&fixed.values, ", ")));
@@ -324,8 +349,9 @@ pub(crate) fn details(app: &PlexureApp, tab: &Tab) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-/// The colour a result tab is tinted with: that of its scope while there are
-/// several, or a neutral one when it only fixes values; none for the others.
+/// The colour a result tab is tinted with: that of the scope it is pinned to
+/// while there are several, or a neutral one when it only fixes values; none for
+/// the others.
 pub(crate) fn tint(app: &PlexureApp, tab: &Tab) -> Option<egui::Color32> {
     let fixed = app.fixed(tab)?;
     match fixed.scope {
@@ -382,6 +408,11 @@ fn below(told: &BTreeMap<ContextId, Told>, id: ContextId) -> Vec<ContextId> {
     }
     found.remove(0);
     found
+}
+
+/// Whether a tab is pinned to a scope which is not there (any more).
+fn gone_from(scopes: &[ScopeSnapshot], pinned: Option<ScopeId>) -> bool {
+    !scopes.is_empty() && pinned.is_some_and(|s| !scopes.iter().any(|x| x.id == s))
 }
 
 /// Ids of contexts, each after its parent; a parent which is none of them (a
@@ -476,6 +507,30 @@ impl PlexureApp {
         tab.map_or(&self.snapshot.annotations, |found| &found.annotations)
     }
 
+    /// The scope a tab shows: the one it is pinned to, else the selected one.
+    pub(crate) fn scope_of(&self, fixed: &Fixed) -> Option<ScopeId> {
+        fixed
+            .scope
+            .or_else(|| self.selected_scope().map(|s| s.id))
+    }
+
+    /// The context what is done in a tab is done in (`None`: the main scope):
+    /// its own if it is pinned, else the selected scope.
+    pub(crate) fn acting_context(&self, fixed: &Fixed) -> Option<ContextId> {
+        match fixed.pinned() {
+            true => fixed.context(),
+            false => self.panel_context(),
+        }
+    }
+
+    /// Pins a following tab to the selected scope.
+    pub(crate) fn pin(&mut self, tab: &Tab) {
+        let selected = self.selected_scope().map(|s| s.id);
+        if let Some(fixed) = self.fixed_mut(tab) {
+            fixed.scope = fixed.scope.or(selected);
+        }
+    }
+
     pub(crate) fn fixed(&self, tab: &Tab) -> Option<&Fixed> {
         match tab {
             Tab::Table(target) => self.tables.get(target).map(|v| &v.fixed),
@@ -527,6 +582,8 @@ impl PlexureApp {
 
     /// Fixes a value in a tab, or with `None` no longer.
     pub(crate) fn fix(&mut self, tab: &Tab, identity: Identity, text: Option<Option<String>>) {
+        // Values are of a pinned tab only.
+        self.pin(tab);
         // So that the tab shows its context from now on.
         let new = self.fixed(tab).is_some_and(|f| f.id.is_none());
         let id = new.then(|| self.contexts.allocate());
@@ -544,8 +601,8 @@ impl PlexureApp {
     /// Tells the session about the contexts the open tabs need, if that
     /// changed: makes those which are new, moved or have other values, parents
     /// first, says what they have in view and drops those nothing needs any
-    /// more. A tab without a scope goes below the one the inputs show; one whose
-    /// scope was deleted below the one the session moved it to. Values of
+    /// more. A following tab is below the selected scope; a pinned one whose
+    /// scope was deleted is pinned to the one the session moved it to. Values of
     /// parameters which are gone are dropped, with a warning in the tab. Also
     /// says what the scope the inputs show has in view, which is all that is not
     /// on demand, as for the main scope.
@@ -582,11 +639,11 @@ impl PlexureApp {
                 // the scope the tab is a leaf of.
                 fixed.id = None;
                 if open && is_debug_tab(&tab) {
-                    let known = fixed.scope.is_some_and(|s| scopes.iter().any(|x| x.id == s));
-                    if !known && !scopes.is_empty() {
+                    if gone_from(scopes, fixed.scope) {
                         fixed.scope = selected;
                     }
-                    let scope = fixed.scope.and_then(|s| scopes.iter().find(|x| x.id == s));
+                    let shown = fixed.scope.or(selected);
+                    let scope = shown.and_then(|s| scopes.iter().find(|x| x.id == s));
                     fixed.id = scope.filter(|s| !s.main).map(address);
                 }
                 return;
@@ -599,10 +656,10 @@ impl PlexureApp {
                 fixed.id = None;
                 return;
             }
-            let known = fixed.scope.is_some_and(|s| scopes.iter().any(|x| x.id == s));
-            if !known && !scopes.is_empty() {
+            if gone_from(scopes, fixed.scope) {
                 fixed.scope = moved_to(fixed.id).or(selected);
             }
+            let shown = fixed.scope.or(selected);
             // What is drawn on an image is computed there too.
             let demand = shown_with(graph, &tab, node);
             let front = match docking.visible(&tab) {
@@ -611,7 +668,7 @@ impl PlexureApp {
             };
             // Browsers compute the browser nodes of the main scope.
             let browser = graph.nodes().iter().any(|n| n.name == node && n.browser);
-            if browser && browsers_compute && fixed.values.is_empty() && fixed.scope == main {
+            if browser && browsers_compute && fixed.values.is_empty() && shown == main {
                 fixed.id = None;
                 return;
             }
@@ -619,7 +676,7 @@ impl PlexureApp {
             let Some(keys) = &keys else {
                 return;
             };
-            let parent = fixed.scope.and_then(|s| scopes.iter().find(|x| x.id == s));
+            let parent = shown.and_then(|s| scopes.iter().find(|x| x.id == s));
             let context = Wanted {
                 parent: parent.map_or(ROOT_CONTEXT, address),
                 values: values_of(&fixed.values, keys),
@@ -803,7 +860,8 @@ impl PlexureApp {
         };
         let context = self.fixed(tab).and_then(Fixed::context);
         let params = self.params_in(context);
-        let scope = self.fixed(tab).and_then(|f| f.scope);
+        // The copy is pinned, as it fixes values.
+        let scope = self.fixed(tab).and_then(|f| self.scope_of(f));
         let fixed = self
             .fixed(tab)
             .map(|f| f.values.clone())
@@ -881,82 +939,126 @@ fn parameters(graph: &Graph, id: NodeId, fixed: &FixedValues) -> Vec<ParamKey> {
     keys
 }
 
-/// The bar at the top of a tab which can fix values: what it fixes, the button
-/// which shows them to be changed, and what acts in its context.
+/// The bar at the top of a result tab: the button which pins it to a scope, the
+/// values it fixes and the button which shows them to be changed, and what acts
+/// on the node.
 pub(crate) fn bar(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
-    let Some(node) = tab_node(tab) else {
+    let node = tab_node(tab);
+    if node.is_none() && !is_debug_tab(tab) {
         return;
-    };
+    }
     let graph = &app.snapshot.graph;
-    let Some(id) = graph.nodes().iter().find(|n| n.name == node).map(|n| n.id) else {
+    let id = node.and_then(|node| graph.nodes().iter().find(|n| n.name == node).map(|n| n.id));
+    if node.is_some() && id.is_none() {
         return;
-    };
+    }
     let Some(fixed) = app.fixed(tab) else {
         return;
     };
-    let keys = parameters(graph, id, &fixed.values);
+    let keys = id.map_or_else(Vec::new, |id| parameters(graph, id, &fixed.values));
     let context = fixed.context();
-    let scope = fixed.scope;
+    let acting = app.acting_context(fixed);
+    let pinned = fixed.pinned();
+    let shown = app.scope_of(fixed);
     let editing = fixed.editing;
     let values = fixed.values.clone();
     let dropped = fixed.dropped.clone();
     let name = tab_name(tab);
+    let mut pin = false;
     let mut toggle = false;
     let mut duplicate = false;
-    if keys.is_empty() {
-        // Nothing to fix, but what acts on the node is still there.
-        if let Some(context) = context {
-            ui.horizontal(|ui| actions(app, ui, id, context, &name));
-        }
+    // Without parameters and other scopes there is nothing to pin it to.
+    let pinnable = pinned || !keys.is_empty() || app.several_scopes();
+    if !pinnable && (id.is_none() || context.is_none()) {
         return;
     }
     ui.horizontal_wrapped(|ui| {
-        let text = format!("{} Values", icons::PIN);
-        let button = ui.add(egui::Button::new(text).selected(editing));
-        button.widget_info(|| {
-            let what = format!("values of {name}");
-            egui::WidgetInfo::selected(egui::Role::Button, true, editing, what)
-        });
-        let hint = "Fix parameter values for this tab: it then shows the node with them, \
-                    whatever the parameters say";
-        toggle = button.on_hover_text(hint).clicked();
-        if values.is_empty() {
-            ui.weak(match scope.filter(|_| app.several_scopes()) {
-                Some(scope) => format!("as in {}", app.scope_name(Some(scope))),
-                None => "as in the parameters".to_owned(),
+        if pinnable {
+            let button = ui.add(egui::Button::new(format!("{} Pin", icons::PIN)).selected(pinned));
+            button.widget_info(|| {
+                let what = format!("pin {name}");
+                egui::WidgetInfo::selected(egui::Role::Button, true, pinned, what)
             });
-        } else {
-            let text = summary(&values, " · ");
-            ui.add(egui::Label::new(egui::RichText::new(text).strong()).truncate());
+            let scope = app.scope_name(shown);
+            let hint = match pinned {
+                true => format!("Pinned to {scope}: click to follow the selected scope again"),
+                false => format!("Keep this tab in {scope}, whichever scope is selected"),
+            };
+            pin = button.on_hover_text(hint).clicked();
+        }
+        if !keys.is_empty() {
+            let text = format!("{} Pin values", icons::PIN);
+            let button = ui.add(egui::Button::new(text).selected(editing));
+            button.widget_info(|| {
+                let what = format!("values of {name}");
+                egui::WidgetInfo::selected(egui::Role::Button, true, editing, what)
+            });
+            let hint = "Pin with parameter values of its own: the tab then shows the node \
+                        with them, whatever its scope says";
+            toggle = button.on_hover_text(hint).clicked();
+            if values.is_empty() {
+                ui.weak(match shown.filter(|_| app.several_scopes()) {
+                    Some(scope) => format!("as in {}", app.scope_name(Some(scope))),
+                    None => "as in the parameters".to_owned(),
+                });
+            } else {
+                let text = summary(&values, " · ");
+                ui.add(egui::Label::new(egui::RichText::new(text).strong()).truncate());
+            }
         }
         if !dropped.is_empty() {
             warning_symbol(ui).on_hover_text(dropped.join("\n"));
         }
-        let copy = ui.add(egui::Button::new(icons::DUPLICATE).small());
-        copy.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("duplicate {name}"))
-        });
-        let hint = "Duplicate tab: another tab of this, with the values fixed, to change them";
-        duplicate = copy.on_hover_text(hint).clicked();
-        if let Some(context) = context {
-            actions(app, ui, id, context, &name);
+        if !keys.is_empty() {
+            let copy = ui.add(egui::Button::new(icons::DUPLICATE).small());
+            copy.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, format!("duplicate {name}"))
+            });
+            let hint = "Duplicate tab: another tab of this, with the values fixed, to change them";
+            duplicate = copy.on_hover_text(hint).clicked();
+        }
+        if let (Some(id), Some(context)) = (id, context) {
+            let acting = acting.unwrap_or(ROOT_CONTEXT);
+            actions(app, ui, id, context, acting, &name);
         }
     });
-    if editing {
+    if editing && let Some(id) = id {
         editors(app, ui, tab, id, &keys, &name);
     }
-    if toggle && let Some(fixed) = app.fixed_mut(tab) {
-        fixed.editing = !editing;
+    if toggle {
+        app.pin(tab);
+        if let Some(fixed) = app.fixed_mut(tab) {
+            fixed.editing = !editing;
+        }
+    }
+    if pin {
+        match pinned {
+            true => {
+                if let Some(fixed) = app.fixed_mut(tab) {
+                    fixed.unpin();
+                }
+            }
+            false => app.pin(tab),
+        }
+        ui.ctx().request_repaint();
     }
     if duplicate {
         app.duplicate_later(tab.clone());
     }
 }
 
-/// What acts on the node in the context of a tab: Recompute, and Confirm or
-/// Resume where the node waits for them.
-fn actions(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, context: ContextId, name: &str) {
-    let state = app.state_in(id, Some(context)).cloned();
+/// What acts on the node shown in a tab, as context `shown` has it: Recompute,
+/// and Confirm or Resume where it waits for them, done in context `context` (see
+/// [`PlexureApp::acting_context`]).
+fn actions(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    id: NodeId,
+    shown: ContextId,
+    context: ContextId,
+    name: &str,
+) {
+    let state = app.state_in(id, Some(shown)).cloned();
     let mut action = None;
     match state {
         Some(NodeState::Blocked { node, run }) => {

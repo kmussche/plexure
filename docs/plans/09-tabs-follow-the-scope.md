@@ -23,3 +23,14 @@ UI tests: selecting another scope moves the following tabs only; pin, unpin, res
 
 ## Docs
 Spec "Values per tab" and "Scopes", guide.
+
+## Done
+As planned, with these details:
+- "📌 Values" is now "📌 Pin values" and pins the tab; its fixed values and popup stay
+  until pinned values become scopes. Unpinning drops them.
+- A following tab keeps a context of its own, moved below the selected scope; what is done
+  in it names the selected scope. `tab_values.rs`, `scopes.rs` and `table_view.rs` changed,
+  `dock.rs` did not need to.
+- A following tab's context menu says "Pin to scope…" instead of "Move to scope…".
+- A pinned tab with no other mark is titled with "📌".
+- Tabs of what a node displayed can be pinned too; tabs of stored results always follow.

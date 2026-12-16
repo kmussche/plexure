@@ -1460,8 +1460,8 @@ impl PlexureApp {
     }
 
     /// Notes that the tab was closed. Of the tabs of one thing, the first is
-    /// kept as it was (but for what makes it a scope of its own: its values,
-    /// title and where it is) to be opened again; the others go.
+    /// kept as it was (but for its pin, values and title) to be opened again;
+    /// the others go.
     fn close(&mut self, tab: &Tab) {
         match tab {
             Tab::Files => self.files.open = false,
@@ -1474,7 +1474,7 @@ impl PlexureApp {
             Tab::Value(key) if key.1 > 0 => {
                 self.trees.remove(key);
             }
-            // Its values and title go with it: a tab is a scope of its own.
+            // Its pin, values and title go with it.
             Tab::Table(target) => {
                 if let Some(view) = self.tables.get_mut(target) {
                     view.open = false;

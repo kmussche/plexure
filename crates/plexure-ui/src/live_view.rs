@@ -1811,16 +1811,11 @@ fn scoped_table_button(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
 
 /// Likewise for what is inside a result.
 fn scoped_target_table(app: &mut PlexureApp, ui: &mut Ui, target: Target) {
-    let (tab, fixed) = app.in_scope(Tab::Table(target));
-    let Tab::Table(target) = tab else {
+    let Tab::Table(target) = app.following_tab(Tab::Table(target)) else {
         return;
     };
     let open = app.tables.get(&target).is_some_and(|t| t.open);
-    if table_button(ui, open, &mut app.requests, &mut app.table_buttons, target)
-        && let Some(request) = app.requests.last_mut()
-    {
-        request.fixed = fixed;
-    }
+    table_button(ui, open, &mut app.requests, &mut app.table_buttons, target);
 }
 
 /// Likewise for images and plots.
@@ -1830,17 +1825,12 @@ fn scoped_image_button(app: &mut PlexureApp, ui: &mut Ui, name: &str, figure: bo
 
 /// Likewise for what is inside a result.
 fn scoped_target_image(app: &mut PlexureApp, ui: &mut Ui, target: Target, figure: bool) {
-    let (tab, fixed) = app.in_scope(Tab::Image(target));
-    let Tab::Image(target) = tab else {
+    let Tab::Image(target) = app.following_tab(Tab::Image(target)) else {
         return;
     };
     let open = app.images.get(&target).is_some_and(|i| i.open);
     let buttons = &mut app.image_buttons;
-    if image_button(ui, open, &mut app.requests, buttons, target, figure)
-        && let Some(request) = app.requests.last_mut()
-    {
-        request.fixed = fixed;
-    }
+    image_button(ui, open, &mut app.requests, buttons, target, figure);
 }
 
 /// The button of a lazy node whose result is not there: the tab which will show
@@ -2016,16 +2006,12 @@ pub(crate) fn image_button(
 /// Asks for the tab showing a node's structured result, or all of its text;
 /// `what` says which.
 fn value_button(app: &mut PlexureApp, ui: &mut Ui, node: String, what: &str) {
-    let (tab, fixed) = app.in_scope(Tab::Value((node, 0)));
-    let Tab::Value(key) = tab else {
+    let Tab::Value(key) = app.following_tab(Tab::Value((node, 0))) else {
         return;
     };
     let open = app.trees.get(&key).is_some_and(|t| t.open);
     if show_button(ui, &mut app.value_buttons, open, what, &key.0) {
-        app.requests.push(Request {
-            fixed,
-            ..Request::new(Tab::Value(key), false)
-        });
+        app.requests.push(Request::new(Tab::Value(key), false));
     }
 }
 
@@ -2064,17 +2050,13 @@ fn debug_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool) {
 /// The key of the tab of everything a node displayed, as a tab like others
 /// below the scope shown.
 fn debug_tab_button(app: &mut PlexureApp, ui: &mut Ui, node: &str) {
-    let (tab, fixed) = app.in_scope(Tab::Value((crate::value_view::debug_key(node), 0)));
-    let Tab::Value(key) = tab else {
+    let Tab::Value(key) = app.following_tab(Tab::Value((crate::value_view::debug_key(node), 0))) else {
         return;
     };
     let open = app.trees.get(&key).is_some_and(|t| t.open);
     let buttons = &mut app.value_buttons;
     if show_icon_button(ui, buttons, open, icons::DEBUG, "displays", node) {
-        app.requests.push(Request {
-            fixed,
-            ..Request::new(Tab::Value(key), false)
-        });
+        app.requests.push(Request::new(Tab::Value(key), false));
     }
 }
 

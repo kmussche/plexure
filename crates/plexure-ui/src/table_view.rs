@@ -166,6 +166,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
         return;
     };
     let context = view.fixed.context();
+    let acting = app.acting_context(&view.fixed).unwrap_or(ROOT_CONTEXT);
     let table = target_item(app, target, context).and_then(|(run, item)| {
         let info = item
             .table
@@ -203,14 +204,14 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
                         position,
                     },
                     // Where it sets what it selects.
-                    context: context.unwrap_or(ROOT_CONTEXT),
+                    context: acting,
                 },
             ),
             Clicked::Unselect => backend.send(
                 ui.ctx(),
                 UiAction::Unselect {
                     table,
-                    context: context.unwrap_or(ROOT_CONTEXT),
+                    context: acting,
                 },
             ),
         }
@@ -288,7 +289,7 @@ fn contents(
     };
     // Selecting sets parameters, whatever computed the result.
     let connected = app.connected();
-    let selection = selection(app, target, &info, view.fixed.context());
+    let selection = selection(app, target, &info, app.acting_context(&view.fixed));
     let selectable = selection.is_some();
     let mark = selection.flatten();
     // What is being computed anew is not to be selected in, nor sorted.

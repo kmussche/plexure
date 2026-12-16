@@ -25,7 +25,7 @@ const FIXED_DPI_PERCENT: u32 = 200;
 pub(crate) struct ExportDialog {
     graph_version: u64,
     node: String,
-    /// The scope the tab is a leaf of, which the job is below: not the tab
+    /// The scope the tab shows, which the job is below: not the tab
     /// itself, which is closed at will; `None` is the main scope.
     scope: Option<plexure_core::ScopeId>,
     /// What the exporter is called in the Jobs panel: the title of the tab.
@@ -135,7 +135,7 @@ impl PlexureApp {
         let main = self.main_scope().map(|s| s.id);
         let scope = self
             .fixed(tab)
-            .and_then(|f| f.scope)
+            .and_then(|f| self.scope_of(f))
             .filter(|scope| Some(*scope) != main);
         self.export_dialog = Some(ExportDialog {
             graph_version: self.snapshot.graph_version,

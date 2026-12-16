@@ -37,7 +37,7 @@ While a set is underway, this file has its table (here its one example row):
 | 06 | [Find and fix the hanging nodes](06-see-why-a-node-hangs.md) | M | – | done |
 | 07 | [Documentation with contents and search](07-docs-that-can-be-navigated.md) | M | – | done |
 | 08 | [Unset only until there is a value](08-scopes-always-say-a-value.md) | M | – | done |
-| 09 | [Tabs follow the scope or are pinned](09-tabs-follow-the-scope.md) | L | 08 | ready |
+| 09 | [Tabs follow the scope or are pinned](09-tabs-follow-the-scope.md) | L | 08 | done |
 | 10 | ["Pin values" makes a scope](10-pinned-values-are-scopes.md) | L | 09 | ready |
 | 11 | [Nodes can be disabled](11-disable-nodes.md) | L | 08 | ready |
 | 12 | [Libraries of nodes](12-node-libraries.md) | L | 11 | ready |

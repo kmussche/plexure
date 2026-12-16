@@ -71,7 +71,7 @@ with what changed while building them, are recorded here.
 | [0028](0028-a-capped-queue-of-runs-ordered-by-what-is-in-front.md) | A capped queue of runs, ordered by what is in front |
 | [0029](0029-the-graph-is-laid-out-in-layers-and-places-are-kept.md) | The graph is laid out in layers; the place of every box is kept |
 | [0030](0030-several-boxes-are-selected-moved-and-reset-together-and-the-layout-can-be-locked.md) | Several boxes are selected, moved and reset together, and the layout can be locked |
-| [0031](0031-scopes-are-a-tree-of-values-owned-by-the-session-and-tabs-are-leaves.md) | Scopes are a tree of values owned by the session, and tabs are leaves (replaces 0013, parts of 0009, 0011, 0024; paths and "↺" replaced by 0043, 0044) |
+| [0031](0031-scopes-are-a-tree-of-values-owned-by-the-session-and-tabs-are-leaves.md) | Scopes are a tree of values owned by the session, and tabs are leaves (replaces 0013, parts of 0009, 0011, 0024; paths and "↺" replaced by 0043, 0044; where tabs stay by 0054) |
 | [0032](0032-control-is-one-tab-with-scopes-parameters-and-nodes.md) | Control is one tab with Scopes, Parameters and Nodes (tabs in the tree replaced by 0042) |
 | [0033](0033-jobs-are-declared-in-code-by-a-call-identified-by-name-with-problems-on-the-job.md) | Jobs are declared in code by a call, identified by name, with problems on the job |
 | [0034](0034-one-in-app-picker-of-our-own-for-every-path.md) | One in-app picker of our own for every path |
@@ -92,3 +92,4 @@ with what changed while building them, are recorded here.
 | [0050](0050-durations-have-decimals-of-their-own-and-float-formats-reach-into-arrays.md) | Totals of durations have decimals of their own; the float format reaches into arrays |
 | [0051](0051-instants-are-written-where-they-are-shown.md) | Times travel as instants and are written where they are shown |
 | [0052](0052-the-runs-tab-lists-what-is-still-to-start.md) | The Runs tab lists what is still to start |
+| [0054](0054-tabs-follow-the-selected-scope-or-are-pinned-to-one.md) | Tabs follow the selected scope until pinned to one (replaces part of 0031) |
