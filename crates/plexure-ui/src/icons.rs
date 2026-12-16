@@ -61,7 +61,6 @@ pub(crate) const RECENT: &str = "🕘";
 
 // What a scope or tab says of a parameter: a value, no value, or nothing.
 pub(crate) const SET: &str = "✏";
-pub(crate) const NO_VALUE: &str = "Ø";
 pub(crate) const INHERITED: &str = "⬆";
 
 /// Parameter values a tab fixes.
@@ -134,6 +133,5 @@ pub(crate) const ALL: &[&str] = &[
     PIN,
     DUPLICATE,
     SET,
-    NO_VALUE,
     INHERITED,
 ];

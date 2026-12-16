@@ -163,7 +163,7 @@ fn failures_stop_downstream_nodes() {
 }
 
 #[test]
-fn invalid_and_unset_values_clear_the_outputs() {
+fn invalid_values_clear_the_outputs_and_an_empty_field_enters_nothing() {
     let mut e = engine(sample());
     e.set_parameter(P, Some("1".into()));
     runs(&mut e);
@@ -172,12 +172,11 @@ fn invalid_and_unset_values_clear_the_outputs() {
     assert!(e.params()[0].state.error.is_some());
     assert_eq!(e.node_states()[1], NodeState::Waiting);
     assert_eq!(e.node_states()[3], NodeState::Waiting);
-    e.set_parameter(P, Some("".into()));
-    let unset = ParamState {
-        entered: true,
-        ..ParamState::default()
-    };
-    assert_eq!(e.params()[0].state, unset);
+    let invalid = e.params()[0].state.clone();
+    for nothing in [Some("".into()), None] {
+        e.set_parameter(P, nothing);
+        assert_eq!(e.params()[0].state, invalid);
+    }
 }
 
 #[test]
@@ -283,7 +282,7 @@ fn choices_are_sent_as_indices() {
     e.set_parameter(P, Some("".into()));
     assert_eq!(e.take_requests(), [choice(&[], true)]);
     e.set_parameter(P, None);
-    assert_eq!(e.node_states(), [NodeState::Waiting]);
+    assert_eq!(e.params()[0].state.text.as_deref(), Some(""));
 }
 
 #[test]
@@ -1942,7 +1941,7 @@ fn selecting_a_row_sets_parameters_until_they_change() {
 
     e.select_row(table.clone(), frame, picked(2, 7));
     e.unselect(&table);
-    assert_eq!(e.params()[0].state.text, None);
+    assert_eq!(e.params()[0].state.text.as_deref(), Some("7"));
     assert!(e.selected().is_empty());
     // Of a run which is gone.
     e.select_row(table, frame + 100, picked(0, 1));
@@ -2031,7 +2030,8 @@ fn stored_results_restore_their_parameters_and_set_what_is_mapped() {
     assert_eq!(page.marked, Some(0));
     assert!(page.outdated.is_empty());
     e.unselect(&table);
-    assert_eq!(texts(&e), [None, None]);
+    assert_eq!(texts(&e), [Some("10.0".into()), Some("1.0".into())]);
+    assert!(e.selected().is_empty());
     // Of rows which changed meanwhile.
     e.select_stored(&RowQuery {
         run: revision + 100,
@@ -2063,8 +2063,9 @@ fn setters_set_parameters_for_the_plot_of_a_current_result() {
     assert_eq!(e.params()[0].state.text.as_deref(), Some("3"));
     // Only what depends on it runs.
     assert_eq!(runs(&mut e).iter().map(|r| r.1).collect::<Vec<_>>(), [1]);
+    // `None` takes no value away.
     e.set_by_plot(run, vec![(sample, CellValue::Null)]);
-    assert_eq!(e.params()[0].state.text, None);
+    assert_eq!(e.params()[0].state.text.as_deref(), Some("3"));
 }
 
 /// slow(x, progress, cancel); after(slow)
@@ -2788,7 +2789,7 @@ fn a_node_is_no_instance_while_a_value_or_its_decision_is_missing() {
     let keys: Vec<_> = instance.key.params.iter().map(|(key, _)| *key).collect();
     assert_eq!(keys, [explicit(0), explicit(2)]);
 
-    e.set_parameter(explicit(0), None);
+    e.set_parameter(explicit(0), Some("x".into()));
     assert_eq!(
         resolved(&e, decide),
         Some(Resolved::Missing(vec![explicit(0)]))
@@ -2810,7 +2811,7 @@ fn a_failing_node_which_decides_fails_what_waits_for_it() {
 #[test]
 fn a_node_waits_for_the_value_which_chooses() {
     let mut e = picking(true, false);
-    e.set_parameter(explicit(2), None);
+    e.set_parameter(explicit(2), Some("zzz".into()));
     assert_eq!(e.node_states()[2], NodeState::Waiting);
 }
 

@@ -1346,6 +1346,16 @@ impl Jobs {
         }
     }
 
+    /// Notes the values in effect again, without starting over: the tree took
+    /// defaults as values of its own, which changes nothing the jobs compute
+    /// with.
+    pub fn scopes_copied(&mut self, tree: &ScopeTree) {
+        for running in &mut self.list {
+            running.seen = None;
+        }
+        self.scopes_changed(tree);
+    }
+
     /// Pauses a job or has it go on; whether there is such a job.
     pub fn pause(&mut self, id: JobId, paused: bool) -> bool {
         let found = self.list.iter_mut().find(|r| r.job.id == id);

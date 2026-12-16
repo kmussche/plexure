@@ -150,7 +150,7 @@ so that a session started again has them.
 | Command | Does |
 | --- | --- |
 | `start FILE` | Starts a session, unless there is one of the file, and prints its status once the nodes settled. `--database`, `--data-storage`, `--max-runs N` (how many nodes are computed at once, see "Computation"), `--idle-timeout MINUTES` (default 240, 0 never). |
-| `set NAME=VALUE... [--unset NAME] [--scope PATH]` | Gives parameters values at once, so that dependents are computed once, then waits and prints the status. The values go into the scope `PATH` (made if it is missing, see "Scopes of the session"), else into the main scope, `Default`. For a scope other than the main one nothing is waited for, as nothing is computed there unless something has it in view: the status is that of the scope. |
+| `set NAME=VALUE... [--scope PATH]` | Gives parameters values at once, so that dependents are computed once, then waits and prints the status. The values go into the scope `PATH` (made if it is missing, see "Scopes of the session"), else into the main scope, `Default`. For a scope other than the main one nothing is waited for, as nothing is computed there unless something has it in view: the status is that of the scope. |
 | `show NODE [--full]` | Waits for the node and what is upstream of it and prints its result. Counts as showing it, so a lazy node is computed, and stays wanted. |
 | `show NODE --with NAME=VALUE...` | The same for other values: computes the node in a context of its own below the main scope (see "Contexts"), with the values given (checked as `set` checks them; nothing is computed if one is wrong), prints what `show` prints, and drops the context. The session's values do not change, and what does not depend on the values given is not computed again. |
 | `show NODE --scope PATH [--with ...]` | The same with the values of the scope `PATH` (which has to be there; `show` makes none): in a context below it, which goes once the node is shown. |
@@ -329,14 +329,17 @@ type, NaN, `min` above `max`, `min_length` above `max_length`, equal values in a
 choices, and a `default` which the limits or choices do not allow.
 
 - A value outside the limits, or not one of the choices, is **invalid**: the text stays,
-  marked, and counts as unset. It is valid again when the limits allow it. Nothing is
-  clamped or replaced.
+  marked, and counts as no value. It is valid again when the limits allow it. Nothing is
+  clamped.
+- A value which was fine and which the limits or choices **no longer allow**, after a
+  reload or new ones from a defining node, gives way to the default, if there is one.
+  Without one it stays, marked invalid (a choice which is gone is dropped).
 - `step` does not limit what can be typed: it need not be a multiple of anything. With it,
   the field has up and down arrows, as buttons and as the arrow keys while it has focus.
   They add or subtract the step from the value there (without snapping to a grid) and stop
   at the limits. Without a value they start at `min` (up) or `max` (down), else at 0.
 - With choices, and for a `bool`, the value is chosen from a dropdown, by label, which begins
-  with "Unset" and taking the value from above (see "Scopes"). In a
+  below a parent scope with "Use parent" (see "Scopes"). In a
   list the label of a `str` is the string itself and of other values their `repr` (if that
   makes two look the same, all are `repr`s). The function gets the value. Results are kept
   by the value (see "Caching and persistence"), while what is restored after a reload or
@@ -406,8 +409,8 @@ any listing outside.
 ### Recent values
 With `keep_recent`, every usable value a parameter is given (typed, picked, selected or set
 by a plot) is kept, the latest first, without duplicates; the oldest make room. Not kept
-are defaults never entered, values restored after a restart, invalid values, the empty
-string and unsetting. "🕘" beside the field lists them: clicking one enters it, "✖" forgets
+are defaults never entered, values restored after a restart, invalid values and the empty
+string. "🕘" beside the field lists them: clicking one enters it, "✖" forgets
 it.
 
 They are kept in the database of results of the script (see "Database"), by the script and
@@ -503,8 +506,8 @@ def select(t: float) -> int: ...   # receives the value entered
 - When the node returns, the value is checked against the new limits. Nodes bound to the
   parameter are only computed again if what they get changed: another value (such as the
   same label of choices now standing for another one), or one no longer allowed.
-- Until a value is entered, it follows `default` when the node returns another one.
-  Entering a value, also "unset", ends that.
+- A top-level scope copies `default` when the node first says it there, and keeps that
+  value when the node returns another one (see "Scopes of the session").
 - It is **no data dependency**: for caching and persistence only the value counts, and
   neither the node nor what is upstream of it is upstream of the nodes bound to the
   parameter. So 🔄 and 🗑 do not pass this way, and highlighting only when asked to (see
@@ -909,11 +912,11 @@ any limits and the description (see "Documentation"). Beside the input of a path
 button of the file picker (see "Paths"), and with `keep_recent` that of the recent values
 (see "Recent values"). Hovering a path shows all of it.
 
-"↺ Reset", at the right of the title, gives every parameter what it had before a value was
-entered: its default (of the `Parameter`, else of Python), or unset without one. A reset
-value counts as never entered, so it follows the default when that changes, also after a
-reload or restart. It clears the selected rows of data frames too. It is disabled while no
-value was entered and nothing is selected, and it asks for no confirmation.
+"↺ Reset", at the right of the title, gives every parameter its current default again (in
+a scope below another one it takes every value from above, see "Scopes"). A parameter
+without a default keeps its value. In the main scope it clears the selected rows of data
+frames too. It is disabled while there is nothing to reset, and it asks for no
+confirmation.
 
 ### Output table
 Per node a row, in four aligned columns:
@@ -1505,12 +1508,12 @@ Computation happens "live": a node runs as soon as everything in its parameter s
 value (nodes without parameters run on load).
 
 - An input is filled on Enter or when leaving the field.
-- Every input has an explicit *unset* state, apart from taking the default (see "Scopes"); a
-  `str` can also be set to `""`.
-- Invalid input (such as `abc` for a `float`) marks the row red and counts as unset.
+- A parameter without a default is *unset* until a value is entered; once it has a value,
+  nothing unsets it. A `str` can also be set to `""`.
+- Invalid input (such as `abc` for a `float`) marks the row red and counts as no value.
 - Inputs with a Python default value are prefilled with it. A shared parameter is
   prefilled if the defaults of the inputs bound to it agree. The `default` of a parameter
-  goes first. A value which was never entered follows its default, also after a reload.
+  goes first. Top-level scopes keep a copy (see "Scopes of the session").
 - Explicit parameters may limit their values or offer choices (see "Limits, choices and
   defaults").
 
@@ -1520,7 +1523,7 @@ it is underway. Tabs showing the result (data frames, images, plots and values) 
 keep showing the previous one, with a spinner on top, until the new one is there to be
 drawn. Nothing more is fetched of the previous result meanwhile (rows or parts of a tree
 not fetched yet show as "…"). The previous result goes away if the computation fails or
-cannot run, such as when an input is unset.
+cannot run, such as when an input is invalid.
 Independent nodes run in parallel threads, but only a few at once (see "How many at once,
 and in what order"); browser nodes in the web UI one at a time. If
 an input changes during a run, that run stays listed as *stale* until it finishes, its
@@ -2236,11 +2239,11 @@ They nest as the table says: an override in a node shown in a tab of a scope is 
 with the scope's values, the tab's and the overridden ones. Whatever made them, contexts
 agreeing on the values a node depends on share its result (see "Shared results").
 
-Contexts form a tree. A context **sets** values of some parameters, "no value" among
-them, and **inherits** every other from its parent; above the top it is the default of
-the parameter. Changing a value in a scope, or in any context above, so reaches every
-context below which does not set that parameter itself. Unsetting a parameter in a
-context has it inherit again.
+Contexts form a tree. A context **sets** values of some parameters and **inherits** every
+other from its parent; above the top it is the default of the parameter. Changing a
+value in a scope, or in any context above, so reaches every context below which does not
+set that parameter itself. A context below another one can drop its own value and inherit
+again.
 
 - A context computes only what it **has in view** (nodes by name) and what that needs,
   lazy or not: every other node is left alone there. The main scope computes as
@@ -2249,9 +2252,10 @@ context has it inherit again.
   context**. Those of a parameter defined by a node (see "Parameters defined by nodes")
   come from that node computed in the context, which may have other limits, a default of
   its own or no use for an optional parameter there; until it is done there, they are the
-  parent's. A value the limits refuse leaves the parameter **without a value** there, as
-  invalid input does in the root: it is not clamped, and the parent's value is not taken
-  instead. An inherited value is checked against the context's limits too where they
+  parent's. A value entered which the limits refuse leaves the parameter **without a
+  value** there: it is not clamped, and the parent's value is not taken instead (one which
+  is no longer allowed gives way to the default, see "Limits, choices and defaults"). An
+  inherited value is checked against the context's limits too where they
   differ, and one which follows the parent's default follows the context's default.
 - Conditional bindings choose their branch in each context by its values and by the
   results of deciding nodes there (see "Conditional bindings"), so contexts may have
@@ -2289,11 +2293,17 @@ parameters. Every UI of the session and the command line see the same tree. Each
 is a context of the engine, below that of its parent; the top-level ones are below the
 engine's root, which sets nothing and computes nothing.
 
-- A scope **sets** some parameters (also to "no value") and **inherits** the others from
-  the scope above it. The value of a parameter in a scope is found by looking from it
-  upward until a scope sets it; past the top it is the parameter's own default (or what
-  a defining node returned), and without one the parameter has no value, and what needs
-  it waits. "Set to no value" and "not set here" are different things.
+- A scope **sets** some parameters and, below another scope, **inherits** the others: the
+  value of a parameter in a scope is found by looking from it upward until a scope sets
+  it. A scope made below another one sets nothing.
+- A **top-level scope** starts with the defaults as values of its own (of the
+  `Parameter`, else of Python, or what a defining node returned). They are copied the first
+  time the scope has the parameter: when the file is loaded with it, when the scope is made
+  or moved to the top, or when the defining node first says one there. A copy does not
+  change when the default in the code does, or when the node computes another one; see
+  "Reset to default" under "Scopes". A parameter without a default has no value there until
+  one is entered, and what needs it waits.
+- **No value is taken away**: a parameter which has one cannot be unset.
 - A scope is named by a **path**, `parent/child` (paths start at the top; a leading `/` is
   ignored). Names are not empty, have no `/`, and are unique among siblings.
 - When a file is loaded, `Default` is made if there is no top-level scope of that name.
@@ -2314,7 +2324,7 @@ engine's root, which sets nothing and computes nothing.
 - The values, and the nodes debug display is on for (by name), are kept per file in the
   database of results (`plexure_scopes`, one
   document per script, like the jobs; nothing is written while the file has only the
-  `Default` the session made), by label and type of the parameter, so a value outlives
+  `Default` the session made and no default to copy), by label and type of the parameter, so a value outlives
   reloads and parameters which are gone for a while. A `.git` clone shares them like it
   shares results. What the user enters, a row selected or a plot's callback sets is
   taken into the tree whenever the session publishes. The values a UI used to keep
@@ -2325,7 +2335,7 @@ engine's root, which sets nothing and computes nothing.
   behaves as it did.
 
 ### What is per context
-- Setting and unsetting a value, selecting a row (`@select` and tables of stored results,
+- Setting a value, using the parent's again, selecting a row (`@select` and tables of stored results,
   see "Selecting from results"; the parameters set are those of the context, and the
   selection is kept per context), Recompute, Resume, Confirm and what is in view.
 - **Debug display** is kept by the scopes: a node with it on in a scope is debugged there
@@ -2364,9 +2374,9 @@ web):
 
 | Action | Does |
 | --- | --- |
-| `set_context {id, parent, values}` | Makes a context, or replaces it: below `parent` (`0`, the main scope, by default, a scope, or another context of the UI), setting `values`, a list of pairs of a parameter and its value as text (`null` is no value). Ids are the UI's own, any but `0`. A context which cannot be made (an unknown parent, one below itself) is not made. |
+| `set_context {id, parent, values}` | Makes a context, or replaces it: below `parent` (`0`, the main scope, by default, a scope, or another context of the UI), setting `values`, a list of pairs of a parameter and its value as text (`null` sets none). Ids are the UI's own, any but `0`. A context which cannot be made (an unknown parent, one below itself) is not made. |
 | `drop_context {id}` | Drops it and the contexts below it. |
-| `unset_parameter {key, context}` | Has the context, or the scope, inherit the parameter again. |
+| `unset_parameter {key, context}` | Has the context, or the scope, inherit the parameter again. Nothing in a top-level scope. |
 | `set_parameter`, `select_row`, `recompute`, `resume`, `confirm`, `demand` | Take a `context`, the main scope if left out (`0`), so a client which knows nothing of contexts acts on the main scope. Of a context or scope, `demand` says what it has in view, by name. |
 | `set_debug {scope, node, on}` | Turns debug display on or off for the node called `node` in the scope `scope` (its id) and below it. |
 | `create_scope {parent, name}` | Makes a scope below the scope `parent` (an id of a scope; left out at the top). |
@@ -3577,8 +3587,8 @@ each column and each parameter at most once per node.
 - It applies to a returned data frame and, like `image` and `plot`, to every data frame
   inside a returned structured value. The result is passed downstream unchanged.
 - **Clicking a row** of the table selects it and sets all mapped parameters from that row,
-  together, so that nodes downstream run once. Hidden columns count too. A null unsets its
-  parameter. Clicking the selected row again does nothing.
+  together, so that nodes downstream run once. Hidden columns count too. A null leaves its
+  parameter as it is. Clicking the selected row again does nothing.
 - A cell holds the value itself; for an enum or flag, its name as a string.
 - **At most one row is highlighted**: the one selected, while all mapped parameters still
   have its values. Setting any of them otherwise (by hand or elsewhere) removes the
@@ -3587,8 +3597,7 @@ each column and each parameter at most once per node.
   with the same values in the mapped columns, if there is one. The selected row is shared
   by all browser tabs and kept like the values.
 - **Deselecting**: the bar of the table's tab has an icon button, "Unselect" (✖), enabled
-  while a row is highlighted. It unsets all mapped parameters (they do not return to their
-  defaults).
+  while a row is highlighted. It ends the highlight; the parameters keep their values.
 - A returned data frame lacking a mapped column, or with one of a type which does not fit
   the parameter, cannot be selected in, and the node gets a warning saying why. Such data
   frames inside structured values are just not selectable.
@@ -3640,7 +3649,7 @@ without restoring, bind a node to `query` of it and use `select` there.
 node connects it to whatever the user does: picking, mouse and key events, widgets.
 
 - `choose(value)` takes a value of the parameter's type (an `int` is fine for a `float`, as
-  are numpy's scalars) or `None`, which unsets it. Another type raises.
+  are numpy's scalars) or `None`, which changes nothing. Another type raises.
 - It is **only for user interaction**: it works while a user's event is handled. It raises
   while the node is computed, and from timers, animations and other threads.
 - Several parameters take several setters. What is set while handling one event is applied

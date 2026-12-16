@@ -153,6 +153,7 @@ impl Computed {
         scopes.pull(engine);
         let kept = contexts.keep(engine);
         engine.set_graph(graph);
+        scopes.replace_disallowed(engine);
         apply_scopes(scopes, contexts, engine);
         engine.restore_selections(&selections);
         contexts.set_again(engine, kept);
@@ -217,6 +218,11 @@ impl Computed {
         scopes.pull(driver.engine());
         // Before the jobs advance: automatic ones start over for new values.
         jobs.scopes_changed(scopes);
+        // Such as of a new parameter, or what a node now says its default is.
+        if scopes.copy_defaults(driver.engine_mut()) {
+            scopes.pull(driver.engine());
+            jobs.scopes_copied(scopes);
+        }
         let tree = scopes.saved();
         if tree == self.saved_scopes {
             return;
@@ -1323,7 +1329,7 @@ impl Session {
             values: scope
                 .values
                 .iter()
-                .map(|((label, _), text)| (label.clone(), text.clone()))
+                .map(|((label, _), text)| (label.clone(), Some(text.clone())))
                 .collect(),
         };
         shown.scopes.scopes().into_iter().map(report).collect()
@@ -1689,9 +1695,9 @@ impl Session {
             .map(|change| {
                 let key = command::resolve_parameter(graph, &change.name)?;
                 engine
-                    .check_entry_in(parent, key, change.value.as_deref())
+                    .check_entry_in(parent, key, Some(&change.value))
                     .map_err(|why| format!("{}: {why}", change.name))?;
-                Ok((key, change.value.clone()))
+                Ok((key, Some(change.value.clone())))
             })
             .collect::<Result<Vec<_>, String>>()?;
         state.command_context += 1;
@@ -1854,9 +1860,9 @@ impl Session {
             .map(|change| {
                 let key = command::resolve_parameter(graph, &change.name)?;
                 engine
-                    .check_entry_in(context, key, change.value.as_deref())
+                    .check_entry_in(context, key, Some(&change.value))
                     .map_err(|why| format!("{}: {why}", change.name))?;
-                Ok((key, change.value.clone()))
+                Ok((key, Some(change.value.clone())))
             })
             .collect::<Result<Vec<_>, String>>();
         let result = match changes {
@@ -2006,13 +2012,12 @@ impl Session {
         state.retiring.clear();
     }
 
-    /// Gives a parameter a value, `None` to unset it.
+    /// Gives a parameter a value, see [`Engine::set_parameter_in`].
     pub fn set_parameter(&self, key: ParamKey, text: Option<String>) {
         self.set_parameter_in(NATIVE, ROOT_CONTEXT, key, text);
     }
 
-    /// Gives a parameter a value in context `context` of `client`, where `None`
-    /// is no value.
+    /// Gives a parameter a value in context `context` of `client`.
     pub fn set_parameter_in(
         &self,
         client: u64,
@@ -2032,10 +2037,17 @@ impl Session {
     }
 
     /// Has context `context` of `client` take the value of a parameter from its
-    /// parent again.
+    /// parent again. Nothing in a top-level scope, which has no parent.
     pub fn unset_parameter(&self, client: u64, context: ContextId, key: ParamKey) {
         let mut state = self.lock();
-        if let Some(context) = state.shown.contexts.engine_id(client, context) {
+        let scopes = &state.shown.scopes;
+        let top = |context| {
+            let scope = scopes.scope_of(context).and_then(|id| scopes.get(id));
+            scope.is_some_and(|s| s.parent.is_none())
+        };
+        if let Some(context) = state.shown.contexts.engine_id(client, context)
+            && !top(context)
+        {
             state.shown.engine_mut().unset_parameter(context, key);
             self.inner.publish(&mut state);
         }
@@ -3311,6 +3323,7 @@ impl Inner {
             // Before the graph: the root, which has no values, computes nothing.
             engine.set_main(scopes.main_context());
             engine.set_graph(graph);
+            scopes.replace_disallowed(&engine);
             apply_scopes(scopes, contexts, &mut engine);
             engine.restore_selections(&state.recalled_selections(path.as_deref()));
             state.shown.driver = Driver::new(engine);

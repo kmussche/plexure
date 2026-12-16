@@ -332,7 +332,7 @@ pub fn assignment(text: &str) -> Result<Assignment, String> {
         .ok_or_else(|| format!("`{text}` is not NAME=VALUE"))?;
     Ok(Assignment {
         name: name.to_owned(),
-        value: Some(value.to_owned()),
+        value: value.to_owned(),
     })
 }
 

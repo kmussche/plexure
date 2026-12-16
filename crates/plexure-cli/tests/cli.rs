@@ -596,14 +596,15 @@ fn reload_shutdown_and_exit_let_runs_stop() {
 
 #[test]
 fn a_dying_worker_is_reported_and_reload_recovers() {
-    let session = session(&script(MATHS));
+    let path = script(MATHS);
+    let session = session(&path);
     set(&session, "crash.code", "3");
     let snapshot = wait_until(&session, |s| s.error.is_some());
     assert!(snapshot.error.unwrap().contains("exited"));
 
-    // Values survive a reload: unset, or the new worker crashes too (when it does
-    // so before the check below, that fails).
-    set(&session, "crash.code", "");
+    // A value is not taken away: without the node which crashes on it, the new
+    // worker lives.
+    std::fs::write(&path, MATHS.replace("os._exit(code)", "return code")).unwrap();
     session.reload();
     session.wait_loaded();
     assert_eq!(session.snapshot().error, None);
@@ -1068,7 +1069,7 @@ fn scope<'a>(snapshot: &'a Snapshot, path: &str) -> &'a plexure_core::ScopeSnaps
 fn assignment(name: &str, value: &str) -> plexure_core::command::Assignment {
     plexure_core::command::Assignment {
         name: name.into(),
-        value: Some(value.into()),
+        value: value.into(),
     }
 }
 
@@ -1082,11 +1083,11 @@ fn scopes_are_kept_with_the_file_and_values_come_back_with_them() {
         session
     };
     let session = new_session();
-    // Made as a session makes it: nothing is written for that.
+    // `Default` copied the default of `wrong.n`, which so is written.
     let first = session.snapshot();
     assert_eq!(first.scopes.len(), 1);
     assert_eq!((first.scopes[0].path.as_str(), first.scopes[0].main), ("Default", true));
-    assert!(!database.exists());
+    assert!(database.exists());
 
     set(&session, "double.x", "5");
     session
@@ -1097,10 +1098,14 @@ fn scopes_are_kept_with_the_file_and_values_come_back_with_them() {
     let paths: Vec<&str> = snapshot.scopes.iter().map(|s| s.path.as_str()).collect();
     assert_eq!(paths, ["Default", "Empty", "Sweep", "Sweep/fine"]);
     let x = key(&snapshot, "double.x");
-    assert_eq!(scope(&snapshot, "Default").values, [(x, Some("5".into()))]);
+    let n = key(&snapshot, "wrong.n");
+    let defaulted = [(x, Some("5".into())), (n, Some("3".into()))];
+    assert_eq!(scope(&snapshot, "Default").values, defaulted);
     assert_eq!(scope(&snapshot, "Sweep/fine").values, [(x, Some("7".into()))]);
-    // What the scope takes from above, and what it has itself.
-    assert!(scope(&snapshot, "Sweep").values.is_empty());
+    // A top-level scope starts with the defaults; what is below takes what it
+    // does not set from above.
+    let n = key(&snapshot, "wrong.n");
+    assert_eq!(scope(&snapshot, "Sweep").values, [(n, Some("3".into()))]);
     assert_eq!(scope(&snapshot, "Sweep/fine").params[0].state.text.as_deref(), Some("7"));
     assert_eq!(snapshot.params[0].state.text.as_deref(), Some("5"));
     drop(session);
@@ -1110,7 +1115,9 @@ fn scopes_are_kept_with_the_file_and_values_come_back_with_them() {
     let paths: Vec<&str> = snapshot.scopes.iter().map(|s| s.path.as_str()).collect();
     assert_eq!(paths, ["Default", "Empty", "Sweep", "Sweep/fine"]);
     let x = key(&snapshot, "double.x");
-    assert_eq!(scope(&snapshot, "Default").values, [(x, Some("5".into()))]);
+    let n = key(&snapshot, "wrong.n");
+    let defaulted = [(x, Some("5".into())), (n, Some("3".into()))];
+    assert_eq!(scope(&snapshot, "Default").values, defaulted);
     assert_eq!(scope(&snapshot, "Sweep/fine").values, [(x, Some("7".into()))]);
     assert_eq!(result(&session, "double").0, "10.0");
     // An id of a scope which was deleted is not given again.
@@ -1147,7 +1154,7 @@ fn what_is_in_view_in_a_scope_is_computed_there_and_the_command_line_names_scope
     });
     // `Default` has its own result, for its own value.
     assert_eq!(result(&session, "double").0, "10.0");
-    assert_eq!(scope(&computed, "Default").values.len(), 1);
+    assert_eq!(scope(&computed, "Default").values.len(), 2);
     // Leaving it, the scope computes nothing more (the result stays).
     session.demand_in(0, context, Default::default(), Default::default());
 
@@ -1162,7 +1169,7 @@ fn what_is_in_view_in_a_scope_is_computed_there_and_the_command_line_names_scope
     session.close_context(one_off);
     // The values of the scopes are as they were.
     let snapshot = session.snapshot();
-    assert_eq!(scope(&snapshot, "Sweep").values.len(), 1);
+    assert_eq!(scope(&snapshot, "Sweep").values.len(), 2);
     assert_eq!(scope(&snapshot, "Sweep").params[0].state.text.as_deref(), Some("7"));
     assert!(session.open_context(Some("Sweep"), &[assignment("nothing", "1")], "double").is_err());
 }
@@ -1205,7 +1212,7 @@ fn scopes_are_made_renamed_moved_and_deleted_as_the_command_line_says() {
     session.assign(&[assignment("double.x", "3")], None).unwrap();
     assert_eq!(result(&session, "double").0, "6.0");
     let snapshot = session.snapshot();
-    assert_eq!(scope(&snapshot, "Main").values.len(), 1);
+    assert_eq!(scope(&snapshot, "Main").values.len(), 2);
     assert!(!snapshot.scopes.iter().any(|s| s.path == "Default"));
 }
 
@@ -3039,19 +3046,19 @@ fn nodes_say_what_their_parameters_are_like() {
         &session,
         |s| matches!(node(s, "select"), NodeState::Done { output, .. } if output.text == "4.0"),
     );
+    // What the node no longer allows gives way to its default.
     set(&session, "size.n", "6");
-    let snapshot = wait_until(&session, |s| {
-        *node(s, "select") == NodeState::Waiting && finished(s, "threshold")
-    });
-    let at = key(&snapshot, "threshold");
-    let param = snapshot.params.iter().find(|p| p.key == at).unwrap();
-    assert!(param.state.error.is_some(), "{param:?}");
-    // The cached limits of the earlier size allow it again.
-    set(&session, "size.n", "10");
-    wait_until(
+    let snapshot = wait_until(
         &session,
-        |s| matches!(node(s, "select"), NodeState::Done { output, .. } if output.text == "4.0"),
+        |s| matches!(node(s, "select"), NodeState::Done { output, .. } if output.text == "1.5"),
     );
+    let at = key(&snapshot, "threshold");
+    let param = |s: &Snapshot| s.params.iter().find(|p| p.key == at).unwrap().state.clone();
+    assert_eq!(param(&snapshot).text.as_deref(), Some("3"), "{snapshot:#?}");
+    // Which it keeps, whatever the node computes later.
+    set(&session, "size.n", "10");
+    let snapshot = wait_until(&session, |s| finished(s, "threshold"));
+    assert_eq!(param(&snapshot).text.as_deref(), Some("3"));
 
     let snapshot = wait_until(&session, |s| finished(s, "wrong"));
     let NodeState::Failed { failure } = node(&snapshot, "wrong") else {

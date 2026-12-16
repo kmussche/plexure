@@ -1202,10 +1202,18 @@ impl Engine {
         {
             return Some(inherited);
         }
-        Some(match inherited.entered {
-            true => params::checked(kind, limits, inherited.text),
-            false => params::prefill(&self.graph, key, limits),
-        })
+        if !inherited.entered {
+            return Some(params::prefill(&self.graph, key, limits));
+        }
+        let state = params::checked(kind, limits, inherited.text);
+        if state.error.is_some() && inherited.error.is_none() {
+            // What this context does not allow gives way to its default.
+            let default = params::prefill(&self.graph, key, limits);
+            if default.text.is_some() {
+                return Some(default);
+            }
+        }
+        Some(state)
     }
 
     /// What a parameter is limited to in `context`: of one a node defines,
@@ -1350,14 +1358,88 @@ impl Engine {
         // What may have been computed with meanwhile.
         let before = self.last_resolved_in(context, key);
         let others = self.values_in(&below, &[key]);
+        let news = self.limits_in(context, key) != Some(&limits);
         if !self.define(context, key, limits) {
             return;
+        }
+        if news {
+            self.give_way(context, &below, key);
         }
         if before != self.resolved_in(context, key) {
             self.let_go(context, self.chosen.graph(context).downstream_set(key));
         }
         self.release_changed(&below, &[key], others);
         self.prune_selections_in(context);
+    }
+
+    /// Replaces, by the default, what `context` (below the root) and those
+    /// `below` it set for a parameter whose node now allows other values.
+    fn give_way(&mut self, context: ContextId, below: &[ContextId], key: ParamKey) {
+        for &id in std::iter::once(&context).chain(below) {
+            if self.pending_in(id, key) {
+                continue;
+            }
+            let value = (self.contexts.get(id)).and_then(|c| c.values.get(&key)?.as_deref());
+            let replacement = value.and_then(|text| self.replacement_in(id, key, text));
+            if let Some(default) = replacement
+                && let Some(found) = self.contexts.get_mut(id)
+            {
+                found.values.insert(key, Some(default));
+            }
+        }
+    }
+
+    /// The default `text` gives way to in `context`, if it is not allowed there
+    /// and there is one.
+    fn replacement_in(&self, context: ContextId, key: ParamKey, text: &str) -> Option<String> {
+        let kind = self.graph.parameter_kind(key)?;
+        let limits = self.limits_in(context, key);
+        params::checked(kind, limits, Some(text.to_owned())).error?;
+        params::prefill(&self.graph, key, limits).text
+    }
+
+    /// The default which `text`, a value a parameter had before the graph was
+    /// set, gives way to: `None` if it is allowed still, if there is no
+    /// default, and for a parameter a node defines, whose limits are still to
+    /// come.
+    pub fn replacement(&self, key: ParamKey, text: &str) -> Option<String> {
+        if self.graph.parameter_source(key).is_some() {
+            return None;
+        }
+        self.replacement_in(ROOT, key, text)
+    }
+
+    /// Gives a context right below the root the defaults of the parameters it
+    /// does not set, as values of its own: of a parameter a node defines only
+    /// once that has returned in the context. Whether there was any.
+    pub fn copy_defaults(&mut self, context: ContextId) -> bool {
+        let Some(found) = self.contexts.get(context).filter(|c| c.parent == ROOT) else {
+            return false;
+        };
+        let changes: Vec<(ParamKey, Option<String>)> = (self.graph.parameter_keys())
+            .into_iter()
+            .filter(|key| !found.values.contains_key(key))
+            .filter(|&key| {
+                self.graph.parameter_source(key).is_none() || found.limits.contains_key(&key)
+            })
+            .filter_map(|key| {
+                let limits = self.limits_in(context, key);
+                let default = params::prefill(&self.graph, key, limits).text?;
+                Some((key, Some(default)))
+            })
+            .collect();
+        let any = !changes.is_empty();
+        self.set_values_below(context, changes, false);
+        any
+    }
+
+    /// Whether entering `text` for a parameter in `context` enters nothing, as
+    /// an empty field does.
+    fn is_blank(&self, context: ContextId, key: ParamKey, text: &Option<String>) -> bool {
+        self.graph.parameter_kind(key).is_some_and(|kind| {
+            let limits = self.limits_in(context, key);
+            params::checked(kind, limits, text.clone()).text.is_none()
+        })
     }
 
     /// Notes whether the node defining `key` returned `None` in `context`;
@@ -1632,21 +1714,21 @@ impl Engine {
         self.restore_selections(&selected);
     }
 
-    /// Gives a parameter a value in the main context (`None` unsets it) and
-    /// recomputes what it affects.
+    /// Gives a parameter a value in the main context and recomputes what it
+    /// affects, see [`Self::set_parameter_in`].
     pub fn set_parameter(&mut self, key: ParamKey, text: Option<String>) {
         self.set_parameter_in(self.main, key, text);
     }
 
-    /// Gives a parameter a value in `context` (`None` is no value, which a
-    /// context below the root then has whatever its parent has) and
-    /// recomputes what it affects there and in the contexts which take it
-    /// from there. Nothing in the root unless it is the main context.
+    /// Gives a parameter a value in `context` and recomputes what it affects
+    /// there and in the contexts which take it from there. `None`, and text
+    /// which is no value (an empty field), change nothing: a parameter is not
+    /// unset again. Nothing in the root unless it is the main context.
     pub fn set_parameter_in(&mut self, context: ContextId, key: ParamKey, text: Option<String>) {
         if context != ROOT {
             return self.set_parameters_in(context, vec![(key, text)]);
         }
-        if self.main != ROOT {
+        if self.main != ROOT || self.is_blank(ROOT, key, &text) {
             return;
         }
         let Some(new) = self.params.changed_by(self.chosen.graph(ROOT), key, text) else {
@@ -1706,6 +1788,9 @@ impl Engine {
         let Some(kind) = graph.parameter_kind(key) else {
             return Err("it cannot be given a value".into());
         };
+        if self.is_blank(context, key, &text.map(str::to_owned)) {
+            return Err("it cannot be left without a value".into());
+        }
         if self.pending_in(context, key) {
             return Ok(());
         }
@@ -1736,7 +1821,10 @@ impl Engine {
         let (below, keys, others) = self.before_root_changes(Some(keys));
         let mut changed = Vec::new();
         for (key, text) in changes {
-            if self.chosen.graph(ROOT).parameter_kind(key).is_none() || !self.params.contains(key) {
+            if self.chosen.graph(ROOT).parameter_kind(key).is_none()
+                || !self.params.contains(key)
+                || self.is_blank(ROOT, key, &text)
+            {
                 continue;
             }
             let before = self.resolved_in(ROOT, key);
@@ -1781,7 +1869,9 @@ impl Engine {
         let changes: Vec<_> = changes
             .into_iter()
             .filter(|(key, text)| {
-                self.graph.parameter_kind(*key).is_some() && found.values.get(key) != Some(text)
+                self.graph.parameter_kind(*key).is_some()
+                    && found.values.get(key) != Some(text)
+                    && !self.is_blank(context, *key, text)
             })
             .collect();
         if changes.is_empty() {
@@ -1826,7 +1916,9 @@ impl Engine {
     }
 
     /// Has a context below the root take the values of all parameters from its
-    /// parent again. Nothing stays selected there.
+    /// parent again; one right below the root is given the defaults again (see
+    /// [`Self::copy_defaults`]) and keeps what has none. Nothing stays selected
+    /// there.
     pub fn reset_parameters_in(&mut self, context: ContextId) {
         let Some(found) = self.contexts.get(context) else {
             return;
@@ -1834,8 +1926,16 @@ impl Engine {
         let keys: Vec<ParamKey> = found.values.keys().copied().collect();
         let affected = self.contexts.with_descendants(context);
         let before = self.values_in(&affected, &keys);
+        let top = found.parent == ROOT;
+        let kept: BTreeMap<ParamKey, Option<String>> = (found.values.iter())
+            .filter(|(key, _)| {
+                let limits = self.limits_in(context, **key);
+                top && params::prefill(&self.graph, **key, limits).text.is_none()
+            })
+            .map(|(&key, text)| (key, text.clone()))
+            .collect();
         let found = self.contexts.get_mut(context).expect("the context");
-        found.values.clear();
+        found.values = kept;
         found.selected.clear();
         self.release_changed(&affected, &keys, before);
         self.schedule();
@@ -2060,22 +2160,18 @@ impl Engine {
         }
     }
 
-    /// Unsets the parameters selecting in `table` sets in the main context.
+    /// Ends the selection in `table` in the main context, see
+    /// [`Self::unselect_in`].
     pub fn unselect(&mut self, table: &TableRef) {
         self.unselect_in(self.main, table);
     }
 
-    /// Unsets the parameters selecting in `table` sets in `context`.
+    /// Ends the selection in `table` in `context`: the parameters keep the
+    /// values it gave them, and no row is highlighted.
     pub fn unselect_in(&mut self, context: ContextId, table: &TableRef) {
-        let Some(selected) = self.selected_mut(context) else {
-            return;
-        };
-        let Some(found) = selected.iter().position(|s| s.table == *table) else {
-            return;
-        };
-        let selected = selected.remove(found);
-        let unset = selected.set.into_iter().map(|(key, _)| (key, None));
-        self.set_parameters_in(context, unset.collect());
+        if let Some(selected) = self.selected_mut(context) {
+            selected.retain(|s| s.table != *table);
+        }
     }
 
     /// Drops the selections in `context` whose parameters no longer have what
@@ -2087,12 +2183,14 @@ impl Engine {
                 selected
                     .set
                     .iter()
-                    .all(|(key, text)| params.has_text(*key, text))
+                    .all(|(key, text)| text.is_none() || params.has_text(*key, text))
             });
         } else if let Some(found) = self.contexts.get_mut(context) {
             let values = &found.values;
             found.selected.retain(|selected| {
-                let has = |(key, text): &(ParamKey, Option<String>)| values.get(key) == Some(text);
+                let has = |(key, text): &(ParamKey, Option<String>)| {
+                    text.is_none() || values.get(key) == Some(text)
+                };
                 selected.set.iter().all(has)
             });
         }
@@ -3407,7 +3505,7 @@ impl Engine {
 
     /// Creates a context below `parent` (the root or another one), or
     /// replaces one: it has the values `values` (as text, as
-    /// [`Self::set_parameter`] takes it; `None` is no value) and takes the
+    /// [`Self::set_parameter`] takes it, which says what sets none) and takes the
     /// others from its parent. `priority` says how urgent what it shows is, and
     /// the `confirm` nodes of `confirmed` run in it without asking. What it
     /// shows it is told by [`Self::set_demand_in`]. The root cannot be set,
@@ -3436,7 +3534,9 @@ impl Engine {
         }
         let values = values
             .into_iter()
-            .filter(|(key, _)| self.graph.parameter_kind(*key).is_some())
+            .filter(|(key, text)| {
+                self.graph.parameter_kind(*key).is_some() && !self.is_blank(parent, *key, text)
+            })
             .collect();
         if self.contexts.get(id).is_none() {
             let context = Context::new(parent, values, priority, confirmed);

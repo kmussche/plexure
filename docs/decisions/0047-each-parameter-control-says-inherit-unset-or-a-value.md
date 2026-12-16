@@ -1,6 +1,6 @@
 # 0047 Each parameter control says: inherit, unset or a value
 
-- Status: accepted
+- Status: replaced by 0053
 - Date: 2026-12-14
 - Commit: feat: a parameter control says whether it inherits, is unset or has a value
 - Replaces: 0044

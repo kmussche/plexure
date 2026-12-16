@@ -1,6 +1,6 @@
 //! The live view: the parameter and output tables.
 
-use crate::parameter_state::{Inherited, field_id, state_button};
+use crate::parameter_state::{Inherited, default_button, field_id, state_button};
 use crate::dock::Tab;
 use crate::help;
 use crate::highlight::tint;
@@ -234,52 +234,69 @@ fn new_scope_button(app: &mut PlexureApp, ui: &mut Ui) {
     }
 }
 
-/// Gives all parameters their defaults again; in a scope other than the main
-/// one, has it set none.
+/// Gives all parameters their current defaults again; in a scope with a
+/// parent, has it set none.
 fn reset_button(app: &mut PlexureApp, ui: &mut Ui) {
-    let params = app.params_in(app.panel_context());
+    let params = app.params_in(app.panel_context()).to_vec();
     if params.is_empty() {
         return;
     }
-    if let Some(scope) = app.selected_scope().filter(|s| !s.main) {
-        let keys: Vec<ParamKey> = scope.values.iter().map(|(key, _)| *key).collect();
-        let context = scope.context;
-        let enabled = !keys.is_empty() && app.connected();
-        let button = egui::Button::new(format!("{} Reset", icons::RESET_VIEW)).small();
-        let button = ui.add_enabled(enabled, button);
-        button.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Reset parameters")
-        });
-        let button = button.on_disabled_hover_text("Nothing to reset");
-        if button
-            .on_hover_text("Reset: set nothing in this scope, take every value from above")
-            .clicked()
-            && let Some(backend) = &mut app.backend
-        {
-            app.drafts.clear();
-            for key in keys {
-                backend.send(ui.ctx(), UiAction::UnsetParameter { key, context });
-            }
-            ui.ctx().request_repaint();
-        }
-        return;
-    }
-    let changed = params.iter().any(|p| p.state.entered) || !app.snapshot.selected.is_empty();
-    let enabled = changed && app.connected();
+    let below = app.selected_scope().filter(|s| s.parent.is_some());
+    let below = below.map(|s| {
+        let keys: Vec<ParamKey> = s.values.iter().map(|(key, _)| *key).collect();
+        (keys, s.context)
+    });
+    let main = app.selected_scope().is_none_or(|s| s.main);
+    // Those of a top-level scope which differ from their defaults.
+    let changed: Vec<(ParamKey, String)> = params
+        .iter()
+        .filter_map(|p| {
+            let default = app.default_of(p)?;
+            (p.state.text.as_ref() != Some(&default)).then_some((p.key, default))
+        })
+        .collect();
+    let (something, hint) = match &below {
+        Some((keys, _)) => (
+            !keys.is_empty(),
+            "Reset: set nothing in this scope, take every value from the parent",
+        ),
+        None => (
+            !changed.is_empty() || main && !app.snapshot.selected.is_empty(),
+            "Reset: give all parameters their current defaults",
+        ),
+    };
+    let enabled = something && app.connected();
     let button = egui::Button::new(format!("{} Reset", icons::RESET_VIEW)).small();
     let button = ui.add_enabled(enabled, button);
     button
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Reset parameters"));
     let button = button.on_disabled_hover_text("Nothing to reset");
-    if button
-        .on_hover_text("Reset: give all parameters their defaults, or unset them")
-        .clicked()
-        && let Some(backend) = &mut app.backend
-    {
-        app.drafts.clear();
-        backend.send(ui.ctx(), UiAction::ResetParameters);
-        ui.ctx().request_repaint();
+    if !button.on_hover_text(hint).clicked() || app.backend.is_none() {
+        return;
     }
+    app.drafts.clear();
+    let ctx = ui.ctx().clone();
+    match below {
+        Some((keys, context)) => {
+            if let Some(backend) = &mut app.backend {
+                for key in keys {
+                    backend.send(&ctx, UiAction::UnsetParameter { key, context });
+                }
+            }
+        }
+        // Which also ends the selections of rows.
+        None if main => {
+            if let Some(backend) = &mut app.backend {
+                backend.send(&ctx, UiAction::ResetParameters);
+            }
+        }
+        None => {
+            for (key, default) in changed {
+                app.enter(&ctx, &Dest::Root, key, Some(default));
+            }
+        }
+    }
+    ctx.request_repaint();
 }
 
 /// The menu choosing what rows of the output table have; what is not chosen is in
@@ -480,7 +497,7 @@ fn scoped_editor(
         }
         let (text, hint) = match source {
             Source::Above(from) => (format!("from {from}"), format!("Inherited from {from}")),
-            Source::Default if app.several_scopes() && !app.is_set(param) => {
+            Source::Default if inherited.parent && !inherited.set => {
                 ("default".to_owned(), "No scope sets it".to_owned())
             }
             Source::Here | Source::Default => return,
@@ -532,6 +549,7 @@ pub(crate) fn editor(
                     search: limits.enable_search,
                 };
                 let rect = choice_input(app, ui, &list, state, inherited, available);
+                default_button(app, ui, dest, param, name, inherited, available);
                 invalid(ui, state);
                 rect
             });
@@ -549,7 +567,12 @@ pub(crate) fn editor(
                 choices: &choices,
                 search: false,
             };
-            Some(choice_input(app, ui, &list, state, inherited, available))
+            let rect = ui.horizontal(|ui| {
+                let rect = choice_input(app, ui, &list, state, inherited, available);
+                default_button(app, ui, dest, param, name, inherited, available);
+                rect
+            });
+            Some(rect.inner)
         }
         Some(Supported::Value(ty)) => {
             let field = Field {
@@ -558,17 +581,23 @@ pub(crate) fn editor(
                 name,
                 ty,
             };
-            let writable = inherited.set && available;
+            // What the parent has is not typed over by accident; without a
+            // value there, there is nothing to guard.
+            let guarded = inherited.parent && !inherited.set && state.text.is_some();
+            let writable = !guarded && available;
             let mut rect = Rect::ZERO;
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(writable, |ui| {
                     rect = text_input(app, ui, &field, state, &limits, &param.recent);
                 });
-                let button = state_button(app, ui, dest, param, name, inherited, available);
-                // For browser tests, which set the parameter before they type.
-                if matches!(dest, Dest::Root) && !inherited.set {
-                    app.input_rects.push((format!("set {name}"), button.rect));
+                if inherited.parent {
+                    let button = state_button(app, ui, dest, param, name, inherited, available);
+                    // For browser tests, which set the parameter before they type.
+                    if matches!(dest, Dest::Root) && !inherited.set {
+                        app.input_rects.push((format!("set {name}"), button.rect));
+                    }
                 }
+                default_button(app, ui, dest, param, name, inherited, available);
                 invalid(ui, state);
             });
             Some(rect)
@@ -618,8 +647,8 @@ struct List<'a> {
     search: bool,
 }
 
-/// A dropdown to choose from, or for flags to tick any number of, which begins
-/// with "Unset" and taking the value from above. Returns where it is.
+/// A dropdown to choose from, or for flags to tick any number of, which with a
+/// parent begins with taking the value from there. Returns where it is.
 fn choice_input(
     app: &mut PlexureApp,
     ui: &mut Ui,
@@ -663,7 +692,7 @@ fn choice_input(
         combo = combo.height(320.0);
     }
     // What is set can be undone, also where there is nothing to choose.
-    let enabled = (set || available) && ui.is_enabled();
+    let enabled = (inherited.parent && set || available) && ui.is_enabled();
     let combo = ui.add_enabled_ui(enabled, |ui| combo.show_ui(ui, |ui| {
         let named = |ui: &mut Ui, response: &Response, name: &str, on: bool| {
             let name = format!("{label}: {name}");
@@ -695,21 +724,13 @@ fn choice_input(
         };
         let matches = pick_list::matching(&filter, &choices.options);
         let mut list = |ui: &mut Ui| {
-            if filter.trim().is_empty() {
-                let none = set && state.text.is_none();
-                let button = egui::Button::selectable(none, "Unset");
-                let unset = ui.add_enabled(available, button);
-                named(ui, &unset, "unset", none);
-                entries.push(("unset".to_owned(), unset.rect));
-                if unset.clicked() {
-                    picked = Some(None);
-                }
+            if inherited.parent && filter.trim().is_empty() {
                 let from = ui.selectable_label(!set, inherited.entry());
-                named(ui, &from, &inherited.name(), !set);
-                entries.push((inherited.name(), from.rect));
+                named(ui, &from, Inherited::NAME, !set);
+                entries.push((Inherited::NAME.to_owned(), from.rect));
                 inherit = from.clicked();
                 ui.separator();
-            } else if matches.is_empty() {
+            } else if matches.is_empty() && !filter.trim().is_empty() {
                 ui.weak("nothing matches");
             }
             if !available {
@@ -769,7 +790,8 @@ fn choice_input(
             .into_iter()
             .map(|(name, rect)| (format!("{label}: {name}"), rect)),
     );
-    // Choosing what is inherited sets it here.
+    // Choosing what is inherited sets it here. Unticking the last flag is
+    // "none", which is a value.
     if let Some(value) = picked
         && (value != state.text || !set)
     {

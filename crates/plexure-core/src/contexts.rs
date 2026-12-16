@@ -288,7 +288,13 @@ impl ClientContexts {
             let made = &self.made[&engine_id];
             let values: Option<BTreeMap<ParamKey, Option<String>>> = values
                 .into_iter()
-                .map(|(identity, text)| Some((*keys.get(&identity)?, text)))
+                .map(|(identity, text)| {
+                    let key = *keys.get(&identity)?;
+                    // What is no longer allowed gives way to the default.
+                    let default = |t: &String| engine.replacement(key, t);
+                    let text = text.map(|t| default(&t).unwrap_or(t));
+                    Some((key, text))
+                })
                 .collect();
             // Below one which is gone, it goes too.
             let Some(values) = values.filter(|_| engine.has_context(made.parent)) else {

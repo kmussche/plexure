@@ -509,6 +509,10 @@ impl PlexureApp {
         key: ParamKey,
         text: Option<String>,
     ) {
+        // Nothing takes a value away.
+        if text.is_none() {
+            return;
+        }
         let Dest::Tab(tab) = dest else {
             return self.set_parameter(ctx, key, text);
         };
@@ -808,7 +812,8 @@ impl PlexureApp {
             .filter_map(|key| {
                 let param = params.iter().find(|p| p.key == key)?;
                 let usable = param.state.error.is_none() && !param.unused;
-                usable.then(|| (identity(graph, key), param.state.text.clone()))
+                let text = param.state.text.clone().filter(|_| usable)?;
+                Some((identity(graph, key), Some(text)))
             })
             .chain(fixed)
             .collect();
@@ -1036,7 +1041,7 @@ fn editors(
                     .or_else(|| root.iter().find(|p| p.key == key));
                 let inherited = Inherited {
                     set: fixed.is_some(),
-                    from: "parent",
+                    parent: true,
                     value: above.and_then(|p| p.state.text.clone()),
                 };
                 ui.label(&label);

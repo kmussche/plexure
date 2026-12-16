@@ -126,7 +126,7 @@ pub fn fits(dtype: &str, kind: Kind<'_>) -> bool {
     let int = base.starts_with("Int") || base.starts_with("UInt");
     let float = base.starts_with("Float") || base == "Decimal";
     let text = matches!(base, "String" | "Utf8" | "Categorical" | "Enum");
-    // Only nulls, which unset.
+    // Only nulls, which set nothing.
     if base == "Null" {
         return true;
     }
@@ -163,7 +163,7 @@ pub fn problem(graph: &Graph, node: NodeId, columns: &[Column]) -> Option<String
     None
 }
 
-/// What is to be entered for a cell; `None` unsets. What the parameter does not
+/// What is to be entered for a cell; `None` enters nothing. What the parameter does not
 /// allow is entered all the same, to be marked invalid.
 pub fn entry(kind: Kind<'_>, limits: Option<&Limits>, value: &CellValue) -> Option<String> {
     let float = matches!(kind, Kind::Value(ValueType::Float));

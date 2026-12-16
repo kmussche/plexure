@@ -57,8 +57,8 @@ Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow, tifff
 
 - Control has four sections: Scopes (see below), Parameters (hover a name for its type, limits
   and documentation), Nodes, a row per node, and Tabs, the result tabs in the colour of their
-  scope (click to bring one to the front, drag it onto a scope to move it). "↺ Reset" gives all parameters their defaults
-  again, or unsets them. "Parameter nodes" hides the rows of nodes returning a `Parameter`.
+  scope (click to bring one to the front, drag it onto a scope to move it). "↺ Reset" gives all parameters their current
+  defaults again (below another scope it takes every value from above). "Parameter nodes" hides the rows of nodes returning a `Parameter`.
   The ⚙ at the right of "Nodes" chooses what each row has besides the value: the button
   showing the result, "Recompute", "Show/Clear stored results" and "Debug display" as
   buttons (those not chosen are in the row's "…" menu), and icons for whether the node is
@@ -104,10 +104,13 @@ the file.
   menu of a scope makes a new scope below it, renames it, moves it ("Move to…") or deletes
   it (what was below it moves up; refused while a job uses it); "+ New scope" makes one at
   the top. Which scope a UI shows is its own.
-- Each parameter says which of three things the scope shown does: take the value from above
-  (a parent scope, or the default), have no value, or set one. Dropdowns (choices, `bool`)
-  begin with "Unset" and "Use parent: X"; beside other fields a button opens a menu of the
-  three, and an inherited value is grayed, with where it comes from. The outputs show
+- A top-level scope starts with the defaults as values of its own, copied when it first
+  has the parameter: a later change of a default in the code does not change them ("↺"
+  beside a field copies the current one). Only a parameter without a default is empty, until
+  you enter a value, and a value is not taken away again. Below another scope each parameter
+  says whether the scope uses the parent's value or sets one: dropdowns (choices, `bool`)
+  begin with "Use parent: X"; beside other fields a button opens a menu of the two, and an
+  inherited value is grayed, with where it comes from. The outputs show
   the nodes with the scope's values; Recompute, Confirm and Run act there. Debug display is
   turned on in a scope and holds below it.
 - Only what a scope shown or with open tabs needs is computed; results which do not depend
@@ -214,7 +217,9 @@ def describe(n: int, title: str, kind: str, tolerance: float) -> str:
 ```
 
 - `min` and `max` (inclusive, `float` and `int`), `min_length` and `max_length` (`str`).
-  A value outside them is marked invalid and counts as unset; it is not clamped.
+  A value outside them is marked invalid and counts as no value; it is not clamped. If the
+  limits or choices change so that a value is no longer allowed, the default takes its
+  place.
 - `step` adds up and down arrows (also the arrow keys). Any value can still be typed.
 - `choices` (`float`, `int`, `bool`, `str`), a list or a dict from labels to values, makes
   a dropdown; the function gets the value. With a dict, `default` may be a key (as shown)
@@ -395,7 +400,8 @@ def shown(planes: list, picked: int | None) -> list:
   "Runs at once" in the session settings (⚙), or `--max-runs N` on `plexure ui`, `web`,
   `serve` and `start`. A run underway is never stopped to make room, and a stale one keeps
   its place until it ends.
-- Enter or leaving a field commits a value. Every parameter can also be unset.
+- Enter or leaving a field commits a value. A value is not taken away again: a field left
+  empty changes nothing (but for a `str`).
 - Changing a value reruns what depends on it. A run already underway is listed as stale
   and its result is dropped; it is only stopped if the node can be cancelled (see "Long
   computations").
@@ -1306,11 +1312,11 @@ def detail(which: int) -> str:
 - A target is a `Parameter` or a node returning one, and not one upstream of the node.
   Nodes using the value bind the parameter as usual. Names which are not identifiers:
   `@select(**{"my column": parameter})`.
-- All columns of one click are set together. A null unsets. For enums and flags the column
+- All columns of one click are set together. A null leaves its parameter as it is. For enums and flags the column
   holds the member name.
 - The selected row is highlighted until one of its parameters gets another value, and
-  found again by its values when the node is computed again. ✖ above the table unsets its
-  parameters.
+  found again by its values when the node is computed again. ✖ above the table ends the
+  highlight; the parameters keep their values.
 - It also applies to data frames inside a returned dict, list, tuple or model. A table
   lacking a column, or with one of a type which does not fit, cannot be selected in; for a
   returned data frame the node warns about it.
@@ -1338,7 +1344,7 @@ def experiment(r: float, steps: int = 100) -> float:
 - What `@select` sets must not be upstream of the node; only restoring may set those.
 - A row computed with other versions upstream, or from queried data which changed since,
   says so on hovering: restoring it computes a new result.
-- ✖ unsets all that the click set, the node's own parameters among them.
+- ✖ ends the highlight; what the click set stays.
 - For other rows or columns than the table's, bind a node to `query(experiment)` and use
   `@select` there.
 
@@ -1370,7 +1376,7 @@ def detail(which: int) -> str:
 ```
 
 - `choose(value)` takes a value of the parameter's type, NumPy scalars too, or `None`,
-  which unsets. A value the limits do not allow is marked invalid.
+  which changes nothing. A value the limits do not allow is marked invalid.
 - It only works while handling something the user did. It raises while the node is
   computed, and from timers, animations and threads.
 - Several parameters take several setters; what one event sets is applied together.
@@ -1795,8 +1801,8 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
 - `diagnose` prints what the session and its Python worker are doing: see "When a node
   does not finish".
 - `set NAME=VALUE...` names parameters as `status` lists them, or as `node.input`. It
-  sets all at once, or nothing if a name or value is wrong. `--unset NAME` takes a
-  value away. It waits for what is computed and prints the status. The values go into
+  sets all at once, or nothing if a name or value is wrong. A value cannot be taken
+  away. It waits for what is computed and prints the status. The values go into
   the scope `Default` (see `scope` below), or `--scope PATH`, made if it is missing,
   where nothing is computed until something shows it.
 - Values are typed as in the UI: `true`/`false`, the names of enum members and choices,

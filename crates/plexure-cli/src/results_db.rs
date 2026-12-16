@@ -2065,7 +2065,7 @@ mod tests {
         tree.create(Some(default), "tuning").unwrap();
         let deleted = tree.create(None, "gone").unwrap();
         tree.delete(deleted, &[]).unwrap();
-        tree.set_value(default, ("method".into(), "str".into()), Some("fft".into()))
+        tree.set_value(default, ("method".into(), "str".into()), "fft".into())
             .unwrap();
         save_scopes(&at("a.py"), &tree.saved()).unwrap();
         assert_eq!(load_scopes(&at("b.py")).unwrap(), None);

@@ -29,8 +29,7 @@ use std::net::IpAddr;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assignment {
     pub name: String,
-    /// `None` unsets it.
-    pub value: Option<String>,
+    pub value: String,
 }
 
 /// What is asked of a session. `wait` is the most seconds to wait for what is
@@ -668,7 +667,7 @@ pub struct ParamReport {
     pub ty: String,
     /// `None` is unset.
     pub value: Option<String>,
-    /// Whether the value was entered, rather than being the default.
+    /// Whether the value was entered and is not the current default.
     pub entered: bool,
     /// Why the value cannot be used.
     pub error: Option<String>,
@@ -967,7 +966,9 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
                 name: graph.parameter_label(p.key),
                 ty: graph.parameter_type(p.key).to_owned(),
                 value: p.state.text.clone(),
-                entered: p.state.entered,
+                entered: p.state.entered
+                    && crate::engine::default_text(graph, p.key, p.limits.as_ref())
+                        != p.state.text,
                 error: p.state.error.clone(),
                 choices,
                 unused_by: graph.unused_parameter(p.key).map(name_of),

@@ -29,3 +29,18 @@ UI tests of the controls.
 
 ## Docs
 Spec "Scopes", "Scopes of the session", "Limits, choices and defaults"; guide.
+
+## Done
+As planned, with these details:
+
+- Nothing takes a value away, so also: an empty field and `plexure set NAME=` change
+  nothing (the latter is an error) and `set --unset` is gone; "Unselect" only ends the
+  highlight; a null cell of a selected row and `setter` of `None` leave the parameter as it
+  is.
+- "Reset to default" is an icon button beside a control whose own value differs from the
+  default; "Reset" in the header of Parameters does it for all of a top-level scope.
+- Copies are made by the session when it publishes, so a results database is now written
+  on the first load of a script with a default, not only on the first change.
+- A typed value the limits refuse stays marked invalid; only one which the limits newly
+  refuse gives way to the default.
+- Kept scopes of earlier versions are read, without their "no value" entries.

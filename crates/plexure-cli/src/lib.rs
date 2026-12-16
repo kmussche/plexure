@@ -195,11 +195,8 @@ pub enum Command {
     Set {
         /// `NAME=VALUE`, the name being that of a parameter or `node.input`.
         #[arg(value_name = "NAME=VALUE", value_parser = client::assignment,
-              required_unless_present = "unset")]
+              required = true)]
         values: Vec<Assignment>,
-        /// Take the value of this parameter away.
-        #[arg(long, value_name = "NAME")]
-        unset: Vec<String>,
         /// Give them in this scope (a path such as `Sweep`, made if it is
         /// missing; see `plexure scope`), else in `Default`.
         #[arg(long, value_name = "PATH")]

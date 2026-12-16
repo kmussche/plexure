@@ -1,7 +1,9 @@
 //! Scopes: named sets of values of parameters, in a tree with several
 //! top-level scopes, like directories of files named after the parameters. A
-//! value is found by looking from a scope upward until one sets it; past the
-//! top it is the parameter's default. The session keeps a tree per file and
+//! value is found by looking from a scope upward until one sets it. A
+//! top-level scope starts with the defaults as values of its own
+//! ([`ScopeTree::copy_defaults`]), so that only a parameter without a default
+//! has no value, until one is set. The session keeps a tree per file and
 //! makes a context of the engine of each scope (see `engine.rs`), below that
 //! of its parent, the top-level ones below the root, which so sets nothing:
 //! the tree of scopes is that of contexts, and the engine looks values up.
@@ -57,10 +59,13 @@ pub struct Scope {
     /// `None` at the top.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ScopeId>,
-    /// The values it sets, as text. `None` is "no value", which is set here
-    /// as much as any other: a parameter it does not set is not there.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub values: Vec<(Identity, Option<String>)>,
+    /// The values it sets, as text: a parameter it does not set is not there.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "set_values"
+    )]
+    pub values: Vec<(Identity, String)>,
     /// The nodes debug display is on for here, by name: in this scope and in
     /// everything below it (see [`ScopeTree::debugged`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -68,12 +73,21 @@ pub struct Scope {
 }
 
 impl Scope {
-    /// What the scope sets for a parameter: `None` if it does not set it,
-    /// `Some(None)` if it sets it to no value.
-    pub fn value(&self, identity: &Identity) -> Option<&Option<String>> {
+    /// What the scope sets for a parameter, if it does.
+    pub fn value(&self, identity: &Identity) -> Option<&String> {
         let found = self.values.iter().find(|(i, _)| i == identity);
         found.map(|(_, text)| text)
     }
+}
+
+/// The values of a kept scope, less those kept as "no value" by earlier
+/// versions, which a scope cannot set.
+fn set_values<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<(Identity, String)>, D::Error> {
+    let kept = Vec::<(Identity, Option<String>)>::deserialize(deserializer)?;
+    let set = kept.into_iter().filter_map(|(i, text)| Some((i, text?)));
+    Ok(set.collect())
 }
 
 /// The scopes of a file as a session keeps them in its database of results.
@@ -370,9 +384,9 @@ impl ScopeTree {
     }
 
     /// Where the value of a parameter is found from scope `id` up: the scope
-    /// which sets it, with what it sets (`None`: no value). `None` past the
-    /// top, where the parameter has its default.
-    pub fn lookup(&self, id: ScopeId, identity: &Identity) -> Option<(ScopeId, &Option<String>)> {
+    /// which sets it, with what it sets. `None` past the top, where the
+    /// parameter has its default.
+    pub fn lookup(&self, id: ScopeId, identity: &Identity) -> Option<(ScopeId, &String)> {
         let mut at = Some(id);
         while let Some(current) = at {
             let scope = self.scopes.get(&current)?;
@@ -385,28 +399,24 @@ impl ScopeTree {
     }
 
     /// The values in effect in scope `id`: for every parameter some scope from
-    /// it up sets, what the nearest one sets (`None`: no value), by identity.
-    /// What no scope sets has its default and is not listed.
+    /// it up sets, what the nearest one sets, by identity. What no scope sets
+    /// has its default, if any, and is not listed.
     pub fn effective(&self, id: ScopeId) -> Vec<(Identity, Option<String>)> {
         let mut found: BTreeMap<Identity, Option<String>> = BTreeMap::new();
         let mut at = Some(id);
         while let Some(scope) = at.and_then(|id| self.scopes.get(&id)) {
             for (identity, text) in &scope.values {
-                found.entry(identity.clone()).or_insert_with(|| text.clone());
+                found
+                    .entry(identity.clone())
+                    .or_insert_with(|| Some(text.clone()));
             }
             at = scope.parent;
         }
         found.into_iter().collect()
     }
 
-    /// Sets a value in scope `id` (`None`: no value, which it then has whatever
-    /// is above).
-    pub fn set_value(
-        &mut self,
-        id: ScopeId,
-        identity: Identity,
-        text: Option<String>,
-    ) -> Result<(), String> {
+    /// Sets a value in scope `id`.
+    pub fn set_value(&mut self, id: ScopeId, identity: Identity, text: String) -> Result<(), String> {
         let scope = self.found_mut(id)?;
         match scope.values.iter_mut().find(|(i, _)| *i == identity) {
             Some((_, old)) => *old = text,
@@ -549,7 +559,8 @@ impl ScopeTree {
                 // A value one of whose choices is gone is dropped, as before.
                 let values = scope.values.iter().filter_map(|(identity, text)| {
                     let key = *keys.get(identity)?;
-                    engine.fits(key, text).then(|| (key, text.clone()))
+                    let text = Some(text.clone());
+                    engine.fits(key, &text).then_some((key, text))
                 });
                 (scope.id, scope.parent, values.collect())
             })
@@ -581,6 +592,41 @@ impl ScopeTree {
         problems
     }
 
+    /// Of a graph the engine has just been given: a value which the limits or
+    /// choices no longer allow gives way to the default, if there is one. To
+    /// be called before [`Self::apply`]. What limits a parameter a node
+    /// defines is only known once that has run (see `Engine`).
+    pub fn replace_disallowed(&mut self, engine: &Engine) {
+        let keys: HashMap<Identity, ParamKey> = engine
+            .graph()
+            .parameter_keys()
+            .into_iter()
+            .map(|key| (engine.parameter_identity(key), key))
+            .collect();
+        for scope in self.scopes.values_mut() {
+            for (identity, text) in &mut scope.values {
+                let replacement = keys
+                    .get(identity)
+                    .and_then(|&key| engine.replacement(key, text));
+                if let Some(default) = replacement {
+                    *text = default;
+                }
+            }
+        }
+    }
+
+    /// Gives every top-level scope the defaults of the parameters it does not
+    /// set, as values of its own: of a parameter a node defines once that has
+    /// said its default there. Whether there was any. The tree has them after
+    /// the next [`Self::pull`].
+    pub fn copy_defaults(&self, engine: &mut Engine) -> bool {
+        let mut copied = false;
+        for scope in self.children(None) {
+            copied |= engine.copy_defaults(Self::context(scope.id));
+        }
+        copied
+    }
+
     /// The context of the main scope, if there is one: the main context of
     /// the engine (see `Engine::set_main`); [`NO_MAIN`] if not.
     pub fn main_context(&self) -> ContextId {
@@ -600,13 +646,15 @@ impl ScopeTree {
             let Some(values) = engine.context_values(Self::context(scope.id)) else {
                 continue;
             };
-            let mut found: BTreeMap<Identity, Option<String>> = scope
+            let mut found: BTreeMap<Identity, String> = scope
                 .values
                 .drain(..)
                 .filter(|(identity, _)| !known.contains(identity))
                 .collect();
             for (&key, text) in values {
-                found.insert(engine.parameter_identity(key), text.clone());
+                if let Some(text) = text {
+                    found.insert(engine.parameter_identity(key), text.clone());
+                }
             }
             scope.values = found.into_iter().collect();
         }
@@ -687,23 +735,117 @@ mod tests {
         let (mut tree, default, tuning, sweep) = tree();
         let method = identity("method");
         let step = identity("step");
-        tree.set_value(default, method.clone(), text("fft"))
+        tree.set_value(default, method.clone(), "fft".into())
             .unwrap();
-        tree.set_value(tuning, step.clone(), text("0.1")).unwrap();
-        tree.set_value(sweep, method.clone(), text("exact"))
+        tree.set_value(tuning, step.clone(), "0.1".into()).unwrap();
+        tree.set_value(sweep, method.clone(), "exact".into())
             .unwrap();
-        assert_eq!(tree.lookup(tuning, &method), Some((default, &text("fft"))));
-        assert_eq!(tree.lookup(tuning, &step), Some((tuning, &text("0.1"))));
-        assert_eq!(tree.lookup(sweep, &method), Some((sweep, &text("exact"))));
+        assert_eq!(tree.lookup(tuning, &method), Some((default, &"fft".to_owned())));
+        assert_eq!(tree.lookup(tuning, &step), Some((tuning, &"0.1".to_owned())));
+        assert_eq!(tree.lookup(sweep, &method), Some((sweep, &"exact".to_owned())));
         // Past the top: the default.
         assert_eq!(tree.lookup(sweep, &step), None);
 
-        // No value is set as much as a value.
-        tree.set_value(tuning, method.clone(), None).unwrap();
-        assert_eq!(tree.lookup(tuning, &method), Some((tuning, &None)));
+        tree.set_value(tuning, method.clone(), "svd".into()).unwrap();
         tree.unset_value(tuning, &method).unwrap();
-        assert_eq!(tree.lookup(tuning, &method), Some((default, &text("fft"))));
-        assert!(tree.set_value(99, method, None).is_err());
+        assert_eq!(tree.lookup(tuning, &method), Some((default, &"fft".to_owned())));
+        assert!(tree.set_value(99, method, "svd".into()).is_err());
+    }
+
+    #[test]
+    fn values_kept_as_no_value_are_not_read() {
+        let kept = r#"{"id":0,"name":"Default","values":[[["p","int"],null],[["q","int"],"1"]]}"#;
+        let scope: Scope = serde_json::from_str(kept).unwrap();
+        assert_eq!(scope.values, [(identity("q"), "1".to_owned())]);
+    }
+
+    #[test]
+    fn top_level_scopes_start_with_the_defaults_and_keep_them() {
+        let mut engine = Engine::default();
+        engine.set_graph(with_default("3"));
+        let (mut tree, default, tuning, sweep) = tree();
+        let p = engine.parameter_identity(engine.graph().parameter_keys()[0]);
+        assert!(tree.apply(&mut engine).is_empty());
+        assert!(tree.copy_defaults(&mut engine));
+        tree.pull(&engine);
+        assert!(!tree.copy_defaults(&mut engine));
+        assert_eq!(tree.get(default).unwrap().value(&p), Some(&"3".to_owned()));
+        assert_eq!(tree.get(sweep).unwrap().value(&p), Some(&"3".to_owned()));
+        // Below, the parent's value is used.
+        assert_eq!(tree.get(tuning).unwrap().value(&p), None);
+        // Another default in the code does not change what was copied.
+        tree.pull(&engine);
+        engine.set_graph(with_default("4"));
+        tree.replace_disallowed(&engine);
+        assert!(tree.apply(&mut engine).is_empty());
+        assert!(!tree.copy_defaults(&mut engine));
+        tree.pull(&engine);
+        assert_eq!(tree.get(default).unwrap().value(&p), Some(&"3".to_owned()));
+        // A scope moved to the top takes it, a new parameter is copied too.
+        tree.move_to(tuning, None).unwrap();
+        engine.set_graph(graph(true));
+        assert!(tree.apply(&mut engine).is_empty());
+        tree.copy_defaults(&mut engine);
+        tree.pull(&engine);
+        assert_eq!(tree.get(tuning).unwrap().value(&p), None);
+        // Nothing takes a value away.
+        let key = engine.graph().parameter_keys()[0];
+        engine.set_parameter(key, None);
+        engine.set_parameter(key, text(" "));
+        assert_eq!(engine.params()[0].state.text, text("3"));
+        // Reset: the current default, else what there is.
+        engine.set_parameter(engine.graph().parameter_keys()[1], text("7"));
+        engine.reset_parameters();
+        tree.pull(&engine);
+        let q = engine.parameter_identity(engine.graph().parameter_keys()[1]);
+        assert_eq!(tree.get(default).unwrap().value(&q), Some(&"7".to_owned()));
+        // Without a default now, `p` keeps its value.
+        assert_eq!(tree.get(default).unwrap().value(&p), Some(&"3".to_owned()));
+    }
+
+    #[test]
+    fn a_value_no_longer_allowed_gives_way_to_the_default() {
+        let mut engine = Engine::default();
+        engine.set_graph(limited("9"));
+        let (mut tree, _, tuning, sweep) = tree();
+        let p = engine.parameter_identity(engine.graph().parameter_keys()[0]);
+        tree.set_value(sweep, p.clone(), "8".into()).unwrap();
+        tree.set_value(tuning, p.clone(), "7".into()).unwrap();
+        assert!(tree.apply(&mut engine).is_empty());
+        tree.pull(&engine);
+        engine.set_graph(limited("5"));
+        tree.replace_disallowed(&engine);
+        assert!(tree.apply(&mut engine).is_empty());
+        tree.pull(&engine);
+        assert_eq!(tree.get(sweep).unwrap().value(&p), Some(&"2".to_owned()));
+        assert_eq!(tree.get(tuning).unwrap().value(&p), Some(&"2".to_owned()));
+    }
+
+    /// `f(p)`, `p` at most `max`, by default 2.
+    fn limited(max: &str) -> crate::graph::Graph {
+        let mut graph = GraphBuilder::new();
+        let p = graph.add_parameter("int", Some("p".into()));
+        graph.parameters[p.0].limits = crate::value::Limits {
+            max: Some(max.into()),
+            default: Some("2".into()),
+            ..Default::default()
+        };
+        let mut x = input("x");
+        x.binding = Binding::Parameter { parameter: p };
+        graph.add_node("f", None, vec![x], "int").unwrap();
+        graph.build().unwrap()
+    }
+
+    /// `f(p=default)`.
+    fn with_default(default: &str) -> crate::graph::Graph {
+        let mut graph = GraphBuilder::new();
+        let mut p = input("p");
+        p.default = Some(crate::graph::DefaultValue {
+            text: Some(default.into()),
+            repr: None,
+        });
+        graph.add_node("f", None, vec![p], "int").unwrap();
+        graph.build().unwrap()
     }
 
     #[test]
@@ -840,7 +982,7 @@ mod tests {
     #[test]
     fn the_tree_is_saved_with_the_ids_not_to_be_given_again() {
         let (mut tree, _, tuning, sweep) = tree();
-        tree.set_value(tuning, identity("step"), text("0.1"))
+        tree.set_value(tuning, identity("step"), "0.1".into())
             .unwrap();
         tree.delete(sweep, &[]).unwrap();
         let saved = tree.saved();
@@ -852,7 +994,7 @@ mod tests {
         assert!(back.create(None, "new").unwrap() > sweep);
         assert_eq!(
             back.lookup(tuning, &identity("step")),
-            Some((tuning, &text("0.1")))
+            Some((tuning, &"0.1".to_owned()))
         );
     }
 
@@ -862,7 +1004,7 @@ mod tests {
         engine.set_graph(graph(false));
         let (mut tree, default, _, _) = tree();
         let p = engine.parameter_identity(engine.graph().parameter_keys()[0]);
-        tree.set_value(default, p, text("1")).unwrap();
+        tree.set_value(default, p, "1".into()).unwrap();
         assert!(tree.apply(&mut engine).is_empty());
         let ran = runs(&mut engine);
         assert_eq!(ran.len(), 1);
@@ -920,10 +1062,10 @@ mod tests {
             engine.parameter_identity(q),
             q,
         );
-        tree.set_value(default, p.clone(), text("1")).unwrap();
-        tree.set_value(sweep, p.clone(), text("2")).unwrap();
+        tree.set_value(default, p.clone(), "1".into()).unwrap();
+        tree.set_value(sweep, p.clone(), "2".into()).unwrap();
         // Of a parameter which is not there: kept, not told.
-        tree.set_value(sweep, identity("gone"), text("3")).unwrap();
+        tree.set_value(sweep, identity("gone"), "3".into()).unwrap();
         assert!(tree.apply(&mut engine).is_empty());
         let context = ScopeTree::context;
         assert_eq!(engine.main(), context(default));
@@ -947,10 +1089,10 @@ mod tests {
         // What the engine set is taken back.
         engine.set_parameter(key, text("5"));
         tree.pull(&engine);
-        assert_eq!(tree.lookup(tuning, &q), Some((default, &text("5"))));
+        assert_eq!(tree.lookup(tuning, &q), Some((default, &"5".to_owned())));
         assert_eq!(
             tree.get(sweep).unwrap().value(&identity("gone")),
-            Some(&text("3"))
+            Some(&"3".to_owned())
         );
 
         // Moving and deleting follow.
@@ -974,6 +1116,6 @@ mod tests {
             text("2")
         );
         // What `g` was given is kept for when it is back.
-        assert_eq!(tree.get(default).unwrap().value(&q), Some(&text("5")));
+        assert_eq!(tree.get(default).unwrap().value(&q), Some(&"5".to_owned()));
     }
 }

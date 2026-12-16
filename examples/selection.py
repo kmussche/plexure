@@ -7,7 +7,7 @@ Run `python examples/selection.py` to open it in the native UI, or
 1. Open the table of `cities` (📋) and click a row: `city` and `country` are set
    from it, and `detail` is computed. The row stays highlighted, also when you
    sort the table.
-2. ✖ above the table unselects: both parameters are unset.
+2. ✖ above the table unselects: the highlight goes, the values stay.
 3. Type another `city` by hand: the highlight goes, as the row no longer says
    what the parameters have.
 4. Click a row of `largest` instead: it sets `city` too, so the highlight of

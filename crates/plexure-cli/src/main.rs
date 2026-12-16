@@ -7,7 +7,7 @@ use plexure_cli::{
 };
 use plexure_core::agent;
 use plexure_core::command::{
-    self, Assignment, ContentQuery, JobAction, NodeCommand, ScopeAction,
+    self, ContentQuery, JobAction, NodeCommand, ScopeAction,
 };
 use std::io::Write;
 use std::net::SocketAddr;
@@ -191,20 +191,12 @@ fn on_session(command: Command) -> Result<u8, String> {
             client::start(&options, output.json)
         }
         Command::Set {
-            mut values,
-            unset,
+            values,
             scope,
             target,
             wait,
             output,
-        } => {
-            values.extend(
-                unset
-                    .into_iter()
-                    .map(|name| Assignment { name, value: None }),
-            );
-            client::set(&target, values, scope, wait.timeout, output.json)
-        }
+        } => client::set(&target, values, scope, wait.timeout, output.json),
         Command::Show {
             node,
             full,

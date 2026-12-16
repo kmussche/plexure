@@ -1,7 +1,7 @@
 """Named workers: a node which may crash is kept apart from the others.
 
 Set `crash` and `total` takes its worker down, as a faulty native library would. The
-other nodes go on, `numbers` keeps its result, and unsetting `crash` starts a new worker.
+other nodes go on, `numbers` keeps its result, and setting `crash` back starts a new worker.
 """
 
 import ctypes

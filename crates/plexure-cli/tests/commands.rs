@@ -149,9 +149,10 @@ fn a_session_stays_between_commands() {
     project.ok(&["set", "values.count=5", "total.factor=2", "word="]);
     assert_eq!(project.ok(&["show", "total"]), "20.0\n");
     assert_eq!(project.ok(&["show", "echo"]), "\n");
-    project.ok(&["set", "--unset", "scale"]);
-    assert_eq!(project.run(&["show", "total"]).0, 4);
-    assert!(project.ok(&["status"]).contains("scale: float is unset"));
+    // A value is not taken away.
+    let (code, _, stderr) = project.run(&["set", "scale="]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("scale: it cannot be left without a value"), "{stderr}");
 
     let listed = project.ok(&["sessions"]);
     assert!(
@@ -397,7 +398,7 @@ fn scopes_are_made_given_values_and_computed_in_from_the_command_line() {
     let (code, _, stderr) = project.run(&["set", "--scope", "Sweep/a", "scale=3", "nothing=1"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("no parameter `nothing`"), "{stderr}");
-    assert_eq!(project.ok(&["scope"]), "Default (main)  scale=1\n");
+    assert_eq!(project.ok(&["scope"]), "Default (main)  echo.times=1, scale=1, slow.seconds=2.0, values.count=3, word=ha\n");
     let said = project.ok(&["set", "--scope", "Sweep", "scale=3"]);
     assert!(said.contains("scale: float = 3"), "{said}");
     assert_eq!(project.ok(&["show", "total"]), "3.0\n");
@@ -406,7 +407,11 @@ fn scopes_are_made_given_values_and_computed_in_from_the_command_line() {
     let with = ["show", "total", "--scope", "Sweep", "--with", "values.count=5"];
     assert_eq!(project.ok(&with), "30.0\n");
     let listed = project.ok(&["scope"]);
-    assert_eq!(listed, "Default (main)  scale=1\nSweep  scale=3\n");
+    assert_eq!(
+        listed,
+        "Default (main)  echo.times=1, scale=1, slow.seconds=2.0, values.count=3, word=ha\n\
+         Sweep  echo.times=1, scale=3, slow.seconds=2.0, values.count=3, word=ha\n"
+    );
     // Showing makes no scope.
     let (code, _, stderr) = project.run(&["show", "total", "--scope", "/Nothing"]);
     assert_eq!(code, 1);
@@ -431,7 +436,7 @@ fn scopes_are_made_given_values_and_computed_in_from_the_command_line() {
     project.ok(&["scope", "delete", "Sweep"]);
     assert_eq!(
         project.ok(&["scope"]),
-        "Default (main)  scale=1\n  finer  values.count=4\n"
+        "Default (main)  echo.times=1, scale=1, slow.seconds=2.0, values.count=3, word=ha\n  finer  values.count=4\n"
     );
     let json = project.ok(&["scope", "--json"]);
     assert!(json.contains("\"Default/finer\""), "{json}");

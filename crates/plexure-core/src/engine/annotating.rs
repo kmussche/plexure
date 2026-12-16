@@ -1405,7 +1405,7 @@ mod tests {
         let (mut e, results) = engine();
         e.set_parameter(FRAME, Some("1".into()));
         add(&mut e, 1.0);
-        e.set_parameter(FRAME, None);
+        e.set_parameter(FRAME, Some("x".into()));
         assert!(view(&e).at.is_none());
         // Without a value editing is not possible, saving is.
         add(&mut e, 2.0);

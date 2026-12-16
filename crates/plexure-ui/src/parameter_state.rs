@@ -1,5 +1,7 @@
 //! What the scope or tab a parameter control writes to says of the parameter:
-//! one of a value, no value, or nothing, which takes it from above.
+//! below a parent, one of a value of its own or the parent's; a top-level scope
+//! only has values. Nothing takes a value away: a parameter without a default
+//! has none until one is entered.
 
 use crate::PlexureApp;
 use crate::icons;
@@ -14,17 +16,16 @@ const VALUE_LENGTH: usize = 30;
 pub(crate) struct Inherited {
     /// Whether what the control writes to sets the parameter itself.
     pub(crate) set: bool,
-    /// Where it takes the value from if not: `parent` or `default`.
-    pub(crate) from: &'static str,
-    /// The value it takes then; `None` is no value.
+    /// Whether there is a parent to take the value from: not for a top-level
+    /// scope, which starts with the defaults as values of its own.
+    pub(crate) parent: bool,
+    /// The value it takes from there; `None` while that has none.
     pub(crate) value: Option<String>,
 }
 
 impl Inherited {
-    /// The name of the entry which takes the value from above.
-    pub(crate) fn name(&self) -> String {
-        format!("use {}", self.from)
-    }
+    /// The name of the entry which takes the value from the parent.
+    pub(crate) const NAME: &'static str = "use parent";
 
     /// What that entry says, with the value it comes to.
     pub(crate) fn entry(&self) -> String {
@@ -39,7 +40,7 @@ impl Inherited {
                 short.replace('\n', " ")
             }
         };
-        format!("Use {}: {value}", self.from)
+        format!("Use parent: {value}")
     }
 }
 
@@ -48,30 +49,39 @@ impl Inherited {
 pub(crate) type Remembered = (Dest, Option<ScopeId>, ParamKey);
 
 impl PlexureApp {
-    /// What the scope the inputs show has of `param`, and would take from above.
+    /// What the scope the inputs show has of `param`, and would take from its
+    /// parent.
     pub(crate) fn inherited_in_scope(&self, param: &Param) -> Inherited {
         let scope = self.selected_scope();
         let mut above = scope.and_then(|s| s.parent).and_then(|id| self.scope(id));
+        let parent = above.is_some();
+        let mut value = None;
         // Not forever, if the session were to say a scope is its own parent.
         for _ in 0..self.snapshot.scopes.len() {
             let Some(here) = above else {
                 break;
             };
-            if let Some((_, value)) = here.values.iter().find(|(k, _)| *k == param.key) {
-                return Inherited {
-                    set: self.is_set(param),
-                    from: "parent",
-                    value: value.clone(),
-                };
+            if let Some((_, set)) = here.values.iter().find(|(k, _)| *k == param.key) {
+                value.clone_from(set);
+                break;
             }
             above = here.parent.and_then(|id| self.scope(id));
         }
-        let graph = &self.snapshot.graph;
         Inherited {
             set: self.is_set(param),
-            from: "default",
-            value: plexure_core::default_text(graph, param.key, param.limits.as_ref()),
+            parent,
+            value: value.or_else(|| self.default_of(param)),
         }
+    }
+
+    /// The current default of a parameter, if it has one and it is known.
+    pub(crate) fn default_of(&self, param: &Param) -> Option<String> {
+        // What a node is about to say counts.
+        if param.pending {
+            return None;
+        }
+        let graph = &self.snapshot.graph;
+        plexure_core::default_text(graph, param.key, param.limits.as_ref())
     }
 
     /// Has what `dest` writes to take a parameter from above again.
@@ -102,10 +112,9 @@ pub(crate) fn field_id(dest: &Dest, key: ParamKey) -> egui::Id {
     egui::Id::unique(("parameter-input", key, dest))
 }
 
-/// The button beside a field, which says which of the three states the parameter
-/// is in and opens a menu of them. Without `available` there is nothing to set,
-/// but what is set can be undone. The field is given the focus to type a value
-/// into where there is none to begin with.
+/// The button beside a field of a parameter with a parent to take it from,
+/// which says whether it does and opens a menu of the two. Without `available`
+/// there is nothing to set, but the parent's value can be taken again.
 pub(crate) fn state_button(
     app: &mut PlexureApp,
     ui: &mut Ui,
@@ -117,14 +126,12 @@ pub(crate) fn state_button(
 ) -> Response {
     let key = param.key;
     let text = param.state.text.as_deref();
-    let (icon, state) = match (inherited.set, text) {
-        (false, _) => (icons::INHERITED, inherited.name()),
-        (true, None) => (icons::NO_VALUE, "unset".to_owned()),
-        (true, Some(_)) => (icons::SET, "a value".to_owned()),
+    let (icon, state) = match inherited.set {
+        false => (icons::INHERITED, Inherited::NAME),
+        true => (icons::SET, "a value"),
     };
     let enabled = (inherited.set || available) && ui.is_enabled();
     let mut set = false;
-    let mut unset = false;
     let mut inherit = false;
     let mut entries = Vec::new();
     let response = ui
@@ -141,12 +148,9 @@ pub(crate) fn state_button(
                     });
                     response.clicked()
                 };
-                let valued = inherited.set && text.is_some();
-                let none = inherited.set && text.is_none();
-                set = entry(ui, "set a value", "Set a value", valued, available);
-                unset = entry(ui, "unset", "Unset", none, available);
+                set = entry(ui, "set a value", "Set a value", inherited.set, available);
                 let label = inherited.entry();
-                inherit = entry(ui, &inherited.name(), &label, !inherited.set, true);
+                inherit = entry(ui, Inherited::NAME, &label, !inherited.set, true);
             });
             response
         })
@@ -155,40 +159,73 @@ pub(crate) fn state_button(
     response.widget_info(|| {
         let what = format!("state of {name}");
         let mut info = egui::WidgetInfo::labeled(egui::Role::Button, enabled, what);
-        info.current_text_value = Some(state.clone());
+        info.current_text_value = Some(state.to_owned());
         info
     });
     let hint = match inherited.set {
-        false => format!("Taken from the {}. Click to set it here.", inherited.from),
-        true => match text {
-            None => "Unset: no value".to_owned(),
-            Some(_) => "Set here".to_owned(),
-        },
+        false => "Taken from the parent. Click to set it here.",
+        true => "Set here",
     };
     let response = response.on_hover_text(hint);
 
     let remembered = app.remembered_key(dest, key);
     // What was entered is there again when the user comes back to it.
-    if (unset || inherit)
+    if inherit
         && inherited.set
         && let Some(text) = text
     {
         app.remembered.insert(remembered.clone(), text.to_owned());
     }
-    if set && (!inherited.set || text.is_none()) {
+    if set && !inherited.set {
         // What was entered before, else what is in effect.
         let value = (app.remembered.get(&remembered).cloned()).or_else(|| text.map(str::to_owned));
         if value.is_none() {
             ui.memory_mut(|m| m.request_focus(field_id(dest, key)));
         }
-        if value.is_some() || !inherited.set {
-            app.enter(ui.ctx(), dest, key, value);
-        }
-    } else if unset && !(inherited.set && text.is_none()) {
-        app.drafts.remove(&(dest.clone(), key));
-        app.enter(ui.ctx(), dest, key, None);
+        app.enter(ui.ctx(), dest, key, value);
     } else if inherit && inherited.set {
         app.inherit(ui.ctx(), dest, key);
     }
     response
+}
+
+/// The button which copies the current default of a parameter again, there
+/// while the value set differs from it.
+pub(crate) fn default_button(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    dest: &Dest,
+    param: &Param,
+    name: &str,
+    inherited: &Inherited,
+    available: bool,
+) {
+    // What is taken from the parent is not this one's to reset.
+    if inherited.parent && !inherited.set {
+        return;
+    }
+    let Some(default) = app.default_of(param) else {
+        return;
+    };
+    if param.state.text.as_ref() == Some(&default) {
+        return;
+    }
+    let enabled = available && ui.is_enabled();
+    let button = egui::Button::new(icons::RESET_VIEW).small();
+    let button = ui.add_enabled(enabled, button);
+    button.widget_info(|| {
+        let what = format!("reset {name} to default");
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled, what)
+    });
+    let shown = match default.as_str() {
+        "" => "\"\"",
+        text => text,
+    };
+    if button
+        .on_hover_text(format!("Reset to default: {shown}"))
+        .clicked()
+    {
+        app.drafts.remove(&(dest.clone(), param.key));
+        app.enter(ui.ctx(), dest, param.key, Some(default));
+    }
 }

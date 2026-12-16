@@ -129,6 +129,7 @@ impl Params {
     /// checked against it again, or follows the default. `false` if there is no
     /// such parameter.
     pub(super) fn define(&mut self, graph: &Graph, key: ParamKey, limits: Limits) -> bool {
+        let news = self.limits.get(&key) != Some(&limits);
         self.limits.insert(key, limits);
         self.load_recent(graph, key);
         let Some(state) = self.values.get(&key) else {
@@ -137,7 +138,14 @@ impl Params {
         let new = if state.entered {
             let kind = graph.parameter_kind(key);
             let limits = self.limits.get(&key);
-            kind.map(|kind| checked(kind, limits, state.text.clone()))
+            kind.map(|kind| {
+                let checked = checked(kind, limits, state.text.clone());
+                // What is no longer allowed gives way to the default.
+                let default = (news && checked.error.is_some())
+                    .then(|| prefill(graph, key, limits))
+                    .filter(|default| default.text.is_some());
+                default.unwrap_or(checked)
+            })
         } else {
             Some(prefill(graph, key, self.limits.get(&key)))
         };

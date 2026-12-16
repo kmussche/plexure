@@ -549,7 +549,7 @@ fn scoped() -> (Engine, ScopeTree, ScopeId, ScopeId) {
         (default, "p", "int", "1"),
         (tuning, "p", "int", "4"),
     ] {
-        tree.set_value(id, identity(label, ty), Some(text.into()))
+        tree.set_value(id, identity(label, ty), text.into())
             .unwrap();
     }
     let mut engine = Engine::default();
@@ -616,12 +616,12 @@ fn an_automatic_job_starts_over_when_its_scope_or_one_above_changes() {
     jobs.scopes_changed(&tree);
     assert_eq!(settle(&mut e, &mut jobs), 0);
     // What the axes set does not count.
-    tree.set_value(tuning, identity("q", "float"), Some("9".into()))
+    tree.set_value(tuning, identity("q", "float"), "9".into())
         .unwrap();
     jobs.scopes_changed(&tree);
     assert_eq!(status(&jobs).done, 2);
     // A value in the scope, or above it, does: `mode` is above.
-    tree.set_value(default, identity("mode", "bool"), Some("true".into()))
+    tree.set_value(default, identity("mode", "bool"), "true".into())
         .unwrap();
     assert!(tree.apply(&mut e).is_empty());
     jobs.scopes_changed(&tree);
@@ -630,7 +630,7 @@ fn an_automatic_job_starts_over_when_its_scope_or_one_above_changes() {
     assert!(status(&jobs).finished());
     // Not what another scope has, below or beside.
     let other = tree.create(None, "other").unwrap();
-    tree.set_value(other, identity("p", "int"), Some("7".into()))
+    tree.set_value(other, identity("p", "int"), "7".into())
         .unwrap();
     jobs.scopes_changed(&tree);
     assert_eq!(status(&jobs).done, 2);
@@ -650,7 +650,7 @@ fn a_job_run_once_keeps_the_values_its_scope_had_when_it_started() {
     let id = jobs.start(&e, once).unwrap();
     assert!(jobs.keep_values(id, tree.effective(tuning)));
     // The scope changes before the first combination starts.
-    tree.set_value(tuning, identity("p", "int"), Some("6".into()))
+    tree.set_value(tuning, identity("p", "int"), "6".into())
         .unwrap();
     assert!(tree.apply(&mut e).is_empty());
     jobs.advance(&mut e, true);

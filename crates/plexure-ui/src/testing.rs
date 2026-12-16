@@ -93,6 +93,7 @@ impl MockState {
         let kept = self.contexts.keep(&self.engine);
         self.scopes.pull(&self.engine);
         self.engine.set_graph(graph);
+        self.scopes.replace_disallowed(&self.engine);
         self.apply_scopes();
         self.contexts.set_again(&mut self.engine, kept);
     }
@@ -102,10 +103,18 @@ impl MockState {
         // What was entered since the last time is in the engine.
         self.scopes.pull(&self.engine);
         self.scopes.apply(&mut self.engine);
+        self.copy_defaults();
         self.contexts.set_main(self.engine.main());
         let contexts = self.scopes.scopes().into_iter().map(|s| ScopeTree::context(s.id));
         self.contexts.set_scope_contexts(contexts.collect::<Vec<_>>());
         self.scopes.apply_debug(&mut self.engine);
+    }
+
+    /// What a session does before it tells of the scopes.
+    fn copy_defaults(&mut self) {
+        if self.scopes.copy_defaults(&mut self.engine) {
+            self.scopes.pull(&self.engine);
+        }
     }
 
     /// `job` with the values of context `freeze` fixed, as a session does.
@@ -345,6 +354,7 @@ impl Mock {
     pub fn update(&self, change: impl FnOnce(&mut MockState)) {
         let mut state = self.0.borrow_mut();
         change(&mut state);
+        state.copy_defaults();
         let ended = state.engine.take_ended().into_iter();
         let records: Vec<RunRecord> = ended
             .map(|ended| RunRecord {
@@ -761,7 +771,11 @@ impl Backend for Mock {
                 let label = s.engine.graph().parameter_label(key);
                 s.calls.push(format!("unset {label} in {context}"));
                 let context = Self::context(s, context);
-                s.engine.unset_parameter(context, key);
+                // A top-level scope has no parent to take it from.
+                let scope = s.scopes.scope_of(context).and_then(|id| s.scopes.get(id));
+                if scope.is_none_or(|scope| scope.parent.is_some()) {
+                    s.engine.unset_parameter(context, key);
+                }
             }),
             UiAction::ForgetRecent { key, value } => self.update(|s| {
                 s.calls.push(format!("forget {value}"));
@@ -1109,7 +1123,7 @@ pub fn steps(harness: &mut Harness<'static, PlexureApp>) {
     harness.run_steps(4);
 }
 
-/// Has the scope set a parameter which takes its value from above, as choosing
+/// Has the scope set a parameter which takes its value from its parent, as choosing
 /// "Set a value" does; its field cannot be used without. Does nothing where
 /// there is no such control.
 pub fn tick(harness: &mut Harness<'static, PlexureApp>, label: &str) {
@@ -1117,14 +1131,13 @@ pub fn tick(harness: &mut Harness<'static, PlexureApp>, label: &str) {
     let name = format!("state of {label}");
     let inherited = (harness.query_by_label(&name))
         .and_then(|b| b.accesskit_node().value())
-        .is_some_and(|state| state.starts_with("use "));
+        .is_some_and(|state| state == "use parent");
     if inherited {
         choose_state(harness, label, "set a value");
     }
 }
 
-/// Chooses "set a value", "unset", "use parent" or "use default" in the menu of a
-/// parameter's field.
+/// Chooses "set a value" or "use parent" in the menu of a parameter's field.
 pub fn choose_state(harness: &mut Harness<'static, PlexureApp>, label: &str, state: &str) {
     harness.get_by_label(&format!("state of {label}")).click();
     steps(harness);
