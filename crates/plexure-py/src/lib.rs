@@ -3080,11 +3080,16 @@ fn register(
         }
         inputs.push((pname, ty, default, choice, optional));
     }
-    let returns = signature.getattr("return_annotation")?;
+    let mut returns = signature.getattr("return_annotation")?;
     if returns.is(&inspect.getattr("Signature")?.getattr("empty")?) {
-        return Err(PyTypeError::new_err(format!(
-            "node `{name}` needs a return type annotation"
-        )));
+        // An action, confirmed and run, has nothing to say of what it returns.
+        if !settings.confirm {
+            return Err(PyTypeError::new_err(format!(
+                "node `{name}` needs a return type annotation (only a `confirm=True` node \
+                 may have none, which means None)"
+            )));
+        }
+        returns = py.None().into_bound(py);
     }
     let defines = returned_parameter(&name, &returns)?;
     if defines.is_some() {
@@ -3166,6 +3171,12 @@ fn register(
         }
     }
     if storage.persist {
+        if settings.confirm && returns == "None" {
+            return Err(PyValueError::new_err(format!(
+                "node `{name}`: a `confirm=True` node returning None cannot have persist: \
+                 it has no result to store"
+            )));
+        }
         let image = spec.is_some();
         check_mode(&returns, stored_as, image, storage.persist_mode)
             .map_err(|e| PyValueError::new_err(format!("node `{name}`: {e}")))?;

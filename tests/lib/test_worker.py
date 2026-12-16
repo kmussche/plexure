@@ -103,6 +103,35 @@ def test_runs_nodes_and_passes_results_on(start):
     assert worker.wait(timeout=10) == 0
 
 
+ACTION = """
+import plexure
+
+@plexure.node(confirm=True)
+def upload():
+    pass
+
+@plexure.node()
+@plexure.bind(uploaded=upload)
+def notify(uploaded: None) -> str:
+    return repr(uploaded)
+"""
+
+
+def test_a_node_bound_to_an_action_is_given_none(start):
+    worker, loaded = start(ACTION)
+    assert loaded["event"] == "loaded"
+
+    send(worker, op="run", run=1, node=0, args=[])
+    assert receive(worker)["output"] == {
+        "text": "None",
+        "ty": "NoneType",
+        "mismatch": False,
+    }
+    uploaded = {"kind": "result", "name": "uploaded", "run": 1}
+    send(worker, op="run", run=2, node=1, args=[uploaded])
+    assert receive(worker)["output"]["text"] == "None"
+
+
 SLOW = """
 import time
 

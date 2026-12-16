@@ -1637,6 +1637,12 @@ Progress works there.
 @node(confirm=True)
 def submit(samples: int) -> str: ...
 ```
+An action need not return anything: a `confirm=True` node may have no return annotation,
+which means `None` (only such a node may leave it out). A node returning `None` has no tab;
+once it ran its row says "done". A node bound to it is given `None`, which orders actions.
+Recompute and a change of its inputs ask again. A `confirm=True` node returning `None`
+cannot have `persist`.
+
 Once all its inputs are there, the node is **blocked** instead of running. It, and what is
 downstream of it, does not run: its row says "needs confirmation", those downstream
 "waiting for confirmation of <node>". The Runs view lists it first, with a "Confirm"

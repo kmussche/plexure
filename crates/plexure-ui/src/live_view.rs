@@ -69,6 +69,8 @@ pub(crate) fn output_text_in(app: &PlexureApp, id: NodeId, context: Option<Conte
             "upstream failed: {}",
             graph.node(*node).map_or("?", |n| &n.name)
         ),
+        // Such as an action: there is no result to show, only that it ran.
+        Some(NodeState::Done { .. }) if node.returns == "None" => "done".into(),
         _ if !supported => unsupported(),
         Some(NodeState::Done { output, .. }) if output.text.is_empty() => "(empty string)".into(),
         Some(NodeState::Done { output, .. }) => output.text.clone(),

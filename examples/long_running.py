@@ -12,6 +12,8 @@ Run `python examples/long_running.py` to open it in the native UI, or
 4. `search` does not know how much there is to do, so it only counts.
 5. Once `train` is done, `publish` waits to be confirmed: press "Confirm" in the
    Runs tab, or ✔ in its row. It asks again after every change.
+   `upload` is an action which returns nothing: once confirmed its row says
+   "done", and `announce`, bound to it, runs after it.
 6. `history` and `score` are lazy: nothing computes them yet. Open the value of
    `history` (🔍) and it is computed, and again after every change while its tab
    is open. `score` is only a number, which has no tab: ▶ in its row computes it.
@@ -53,6 +55,22 @@ def publish(loss: float) -> str:
     """Pretends to publish the model."""
     time.sleep(1)
     return f"published a model with a loss of {loss:.4f}"
+
+
+# An action: nothing to return, so no return annotation is needed with `confirm`.
+@node(confirm=True)
+@bind(loss=train)
+def upload(loss: float):
+    """Pretends to upload the model."""
+    time.sleep(1)
+    print(f"uploaded a model with a loss of {loss:.4f}")
+
+
+# Bound to an action, it is given None once that ran.
+@node()
+@bind(uploaded=upload)
+def announce(uploaded: None) -> str:
+    return "the model is uploaded"
 
 
 # Only computed once something shows it.

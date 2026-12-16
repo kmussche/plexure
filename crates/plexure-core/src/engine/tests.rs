@@ -2180,6 +2180,37 @@ fn confirming() -> Engine {
     engine(graph.build().unwrap())
 }
 
+#[test]
+fn an_action_runs_once_confirmed_and_asks_again() {
+    let mut graph = GraphBuilder::new();
+    let x = input("x", "int", Binding::Implicit);
+    let act = graph.add_node("act", None, vec![x], "None").unwrap();
+    graph.nodes[act.0].confirm = true;
+    let from = input("done", "None", Binding::Node { node: act });
+    graph.add_node("after", None, vec![from], "str").unwrap();
+    let mut e = engine(graph.build().unwrap());
+    e.set_parameter(SLOW_X, Some("1".into()));
+    for again in [false, true] {
+        if again {
+            e.recompute(NodeId(0));
+        }
+        assert_eq!(runs(&mut e), [], "it waits to be confirmed");
+        e.confirm(ticket(&e));
+        let [(run, 0)] = runs(&mut e)[..] else {
+            panic!("the action runs");
+        };
+        e.done(run, output("None"));
+        let [(after, 1)] = runs(&mut e)[..] else {
+            panic!("what is bound to it runs after it");
+        };
+        e.done(after, output("after"));
+        assert!(matches!(e.node_states()[0], NodeState::Done { .. }));
+    }
+    e.set_parameter(SLOW_X, Some("2".into()));
+    assert_eq!(runs(&mut e), [], "new inputs are confirmed again");
+    ticket(&e);
+}
+
 fn ticket(e: &Engine) -> RunId {
     let NodeState::Blocked { node, run } = e.node_states()[0] else {
         panic!("{:?}", e.node_states());

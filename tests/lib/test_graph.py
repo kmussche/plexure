@@ -1298,6 +1298,36 @@ def test_nodes_say_whether_calls_are_confirmed():
     assert "confirm" not in nodes[1]
 
 
+def test_only_confirmed_nodes_may_leave_the_return_annotation_out():
+    plexure.clear_graph()
+
+    @plexure.node(confirm=True)
+    def action():
+        pass
+
+    @plexure.node(confirm=True)
+    def annotated() -> None:
+        pass
+
+    @plexure.node()
+    @plexure.bind(done=action)
+    def after(done: None) -> str:
+        return "after"
+
+    nodes = plexure.graph()["nodes"]
+    assert [n["returns"] for n in nodes] == ["None", "None", "str"]
+
+    def missing():
+        pass
+
+    with pytest.raises(TypeError, match="needs a return type annotation"):
+        plexure.node()(missing)
+    for persist in (True, "file"):
+        with pytest.raises(ValueError, match="cannot have persist"):
+            plexure.node(confirm=True, persist=persist, version="1")(missing)
+    assert len(plexure.graph()["nodes"]) == 3
+
+
 def test_lazy_nodes_say_what_shows_them():
     plexure.clear_graph()
 

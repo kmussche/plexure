@@ -5673,6 +5673,29 @@ fn calls_are_confirmed_in_the_runs_panel_or_the_row() {
 }
 
 #[test]
+fn an_action_is_done_once_confirmed_and_has_no_tab() {
+    let mut g = GraphBuilder::new();
+    let upload = g.add_node("upload", None, vec![], "None").unwrap();
+    g.nodes[upload.0].confirm = true;
+    let (mock, mut harness) = connected(g.build().unwrap());
+    harness.get_by_label("confirm upload").click();
+    steps(&mut harness);
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let output = Output {
+            text: "None".into(),
+            ty: "NoneType".into(),
+            ..Output::default()
+        };
+        s.engine.done(run, output)
+    });
+    steps(&mut harness);
+    assert!(has(&harness, "done"));
+    assert!(!has(&harness, "unsupported data type: None"));
+    assert_eq!(count_of(&harness, "show value of upload"), 0);
+}
+
+#[test]
 fn a_call_asked_for_by_an_override_can_be_confirmed() {
     let mut g = GraphBuilder::new();
     let method = g.add_parameter("str", Some("method".into()));

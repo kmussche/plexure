@@ -1594,6 +1594,23 @@ reload, or a change of the theme if it draws figures. Results found in the cache
 database are used without asking. Meanwhile open tabs keep the previous result, marked as
 outdated.
 
+An action which returns nothing needs no return annotation (only with `confirm=True`;
+`-> None` is the same). Its row says "done" once it ran, and there is no tab and no
+`persist`. A node bound to it is given `None`, so it runs after the action:
+
+```python
+from plexure import bind, node
+
+@node(confirm=True)
+def upload(samples: int = 100):
+    print(f"uploading {samples} samples")
+
+@node()
+@bind(uploaded=upload)
+def notify(uploaded: None) -> str:
+    return "uploaded"
+```
+
 ### Lazy nodes: @node(lazy=True)
 
 For results which are only sometimes of interest.
