@@ -29,7 +29,21 @@ While a set is underway, this file has its table (here its one example row):
 
 | # | Plan | Size | Needs | Status |
 |---|------|------|-------|--------|
-| 01 | [Title](01-short-name.md) | S, M or L | – | ready |
+| 01 | [Settings are kept across updates](01-reload-mode-is-kept.md) | S | – | ready |
+| 02 | [Pixel tooltip for images only](02-pixel-tooltip-only-for-images.md) | S | – | ready |
+| 03 | [No ghost of a zoomed animation](03-animations-leave-no-ghost.md) | S | – | ready |
+| 04 | [Directories of "Modules" fold](04-module-directories-fold.md) | S | – | ready |
+| 05 | [`confirm` nodes without a result](05-confirm-nodes-without-a-result.md) | S | – | ready |
+| 06 | [Find and fix the hanging nodes](06-see-why-a-node-hangs.md) | M | – | ready |
+| 07 | [Documentation with contents and search](07-docs-that-can-be-navigated.md) | M | – | ready |
+| 08 | [Unset only until there is a value](08-scopes-always-say-a-value.md) | M | – | ready |
+| 09 | [Tabs follow the scope or are pinned](09-tabs-follow-the-scope.md) | L | 08 | ready |
+| 10 | ["Pin values" makes a scope](10-pinned-values-are-scopes.md) | L | 09 | ready |
+| 11 | [Nodes can be disabled](11-disable-nodes.md) | L | 08 | ready |
+| 12 | [Libraries of nodes](12-node-libraries.md) | L | 11 | ready |
+| 13 | [A journal of notes on results](13-journal.md) | L | 10 | ready |
+
+The set is built on `feat/plans-feedback` (pull request 19).
 
 Status is one of `ready`, `done`, `hold` (do not start). The set is built on one branch,
 `feat/plans-NAME`, with one pull request; its number goes here when it is opened. The
