@@ -44,6 +44,7 @@ from plexure import (
     _shapes,
     _spare,
     _store,
+    _version,
 )
 from plexure._plexure import (
     claimed_plugin,
@@ -2317,7 +2318,8 @@ class Worker:
             sys.modules[spec.name] = module
             # Compiled from the source every time: the bytecode cache can miss an
             # edit made within a second of the previous one.
-            exec(compile(script.read_bytes(), str(script), "exec"), module.__dict__)  # noqa: S102
+            source = script.read_bytes()
+            exec(compile(source, str(script), "exec"), module.__dict__)  # noqa: S102
             _restore_backend_variable()
             if module.__dict__.get("__plexure_library__"):
                 raise ImportError(
@@ -2326,6 +2328,9 @@ class Worker:
                 )
             graph = plexure.graph()
             self.functions = node_functions()
+            versions = _version.Versions(script, source)
+            for node, function in zip(graph["nodes"], self.functions):
+                node["code"] = versions.of(function)
             self.returns = [node["returns"] for node in graph["nodes"]]
             self.names = [node["name"] for node in graph["nodes"]]
             self.defines = {p["source"] for p in graph["parameters"] if "source" in p}

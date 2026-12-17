@@ -22,3 +22,6 @@ pytest over changed sources.
 
 ## Docs
 Guide and specification, "Caching and persistence".
+
+## Done
+As planned. Nodes computed with it so far: none; the next plans use it. It is kept apart from `Storage::version`, as `Node::code`.

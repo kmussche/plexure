@@ -481,6 +481,10 @@ pub struct Node {
     pub select: Vec<Selector>,
     #[serde(flatten)]
     pub storage: Storage,
+    /// A digest of the code it runs, computed by the worker (`_version.py`);
+    /// `None` for a graph which did not come from one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 impl Node {
@@ -507,6 +511,7 @@ impl Node {
             stored_as: None,
             select: Vec::new(),
             storage: Storage::default(),
+            code: None,
         }
     }
 

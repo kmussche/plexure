@@ -2012,6 +2012,23 @@ running, give that node `cache` or `persist` itself.
 - The result of a stale run (see "Computation") is stored, for the values it ran with.
 - Failures are not stored.
 
+### Code versions
+Every node has a **code version**, a digest the worker computes from the code it runs
+(`python/plexure/_version.py`):
+- the node's function with its decorators;
+- what it refers to in the script (functions, classes, constants), and the top-level
+  statements which make or may change them, such as a call on a registry or a decorator
+  of the script's own which registers functions;
+- the whole file of each of the project's modules it reaches (and editable installs), and
+  what those import in turn;
+- the versions of the installed packages it reaches, and that of Python.
+
+Comments, docstrings and formatting are not part of it. A node it is bound to is not
+part of it either (the graph has that). Where what code refers to cannot be told
+(`globals()`, `eval` and the like, a function without source), it covers the whole script.
+A value made at the top of the file is versioned by the statements which make it, not by
+what it is.
+
 ### Memory cache
 Any result can be cached, of any type, also one that does not match the annotation.
 
