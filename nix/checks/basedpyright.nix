@@ -9,6 +9,8 @@ let
     ps.polars
     ps.numpy
     ps.pandas
+    ps.narwhals
+    ps.pyarrow
     ps.pillow
     ps.tifffile
     ps.pydantic

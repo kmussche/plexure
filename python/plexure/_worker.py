@@ -36,6 +36,7 @@ import plexure
 from plexure import (
     _codec,
     _display,
+    _frames,
     _logging,
     _plugin,
     _pyodide,
@@ -101,8 +102,18 @@ def _clean(text: str) -> str:
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def _query_frame(data: dict):
-    """The data frame of the stored results of a node (``QueryData``)."""
+def _query_frame(data: dict, library: str = _frames.POLARS):
+    """The data frame of the stored results of a node (``QueryData``), of the
+    library the input is annotated with."""
+    columns = data["columns"]
+    # The shape columns of metadata have types only Polars is given.
+    if library != _frames.POLARS:
+        values = [
+            [float(v) for v in values] if column["dtype"] == "Float64" else values
+            for column, values in zip(columns, data["values"])
+        ]
+        names = [c["name"] for c in columns]
+        return _frames.build(names, [c["dtype"] for c in columns], values, library)
     import polars
 
     series = []
@@ -119,7 +130,7 @@ def _query_frame(data: dict):
     return polars.DataFrame(series)
 
 
-def _annotations(data: dict, form: str, layer: tuple | None):
+def _annotations(data: dict, form: str, layer: tuple | None, library: str):
     """What a node bound to a table of metadata is given: ``data`` has the
     columns of the records, ``layer`` says what they are (see
     ``node_annotations``)."""
@@ -127,11 +138,11 @@ def _annotations(data: dict, form: str, layer: tuple | None):
         raise TypeError("there is no such table of metadata")
     cls, shape, fields = layer
     if form == "frame":
+        if shape is None:
+            return _query_frame(data, library)
         import polars
 
         frame = _query_frame(data)
-        if shape is None:
-            return frame
         # What is of the shape is one column, as a struct.
         names = {
             plexure.Rectangle: ["x", "y", "w", "h"],
@@ -279,9 +290,9 @@ def _decision(value: Any, spec: tuple[str, list[tuple[str, Any]] | None]) -> str
 
 
 def _is_dataframe(value: Any) -> bool:
-    # Polars is optional: without it having been imported there are no data frames.
-    polars = sys.modules.get("polars")
-    return polars is not None and isinstance(value, polars.DataFrame)
+    # The libraries are optional: without one having been imported there are no
+    # data frames of it.
+    return _frames.library_of(value) is not None
 
 
 def _cell(value: Any) -> str | None:
@@ -590,6 +601,170 @@ class ArrayTable(Table):
         if self.array.ndim == 1:
             return [[_cell(v)] for v in page]
         return [[_cell(v) for v in row[: self.width]] for row in page]
+
+
+class NarwhalsTable(Table):
+    """A data frame of another library than Polars, looked at through Narwhals."""
+
+    def __init__(self, frame, library: str) -> None:
+        self.library = library
+        self.native = _frames.copy(frame, library)
+        self.frame = _frames.wrap(self.native, library)
+        self.lock = threading.Lock()
+        self.orders: dict = {}
+
+    @property
+    def height(self) -> int:
+        return self.frame.shape[0]
+
+    @property
+    def width(self) -> int:
+        return self.frame.shape[1]
+
+    def info(self) -> dict:
+        return {
+            "rows": self.height,
+            "columns": [
+                {"name": _clean(name), "dtype": _clean(str(dtype))}
+                for name, dtype in self.frame.schema.items()
+            ],
+        }
+
+    def file(self, format: str) -> bytes:
+        return _frames.write_file(self.native, self.library, format)
+
+    def order(self, column: int, descending: bool):
+        with self.lock:
+            key = (column, descending)
+            order = self.orders.pop(key, None)
+            if order is None:
+                nw = _frames.narwhals()
+                name = self.frame.columns[column]
+                # Names of their own, whatever the columns are called.
+                order = (
+                    self.frame.select(nw.col(name).alias("value"))
+                    .with_row_index("row")
+                    .sort(
+                        "value", "row", descending=[descending, False], nulls_last=True
+                    )
+                    .get_column("row")
+                )
+            self.orders[key] = order
+            while len(self.orders) > MAX_ORDERS:
+                del self.orders[next(iter(self.orders))]
+            return order
+
+    def column(self, name: str):
+        for found in self.frame.columns:
+            if _clean(found) == name:
+                return self.frame.get_column(found)
+        raise LookupError(f"there is no column `{name}`")
+
+    def pick(self, sort: dict | None, position: int, columns: list) -> dict:
+        if not 0 <= position < self.height:
+            raise LookupError("there is no such row")
+        row = position
+        if sort is not None:
+            row = self.order(sort["column"], sort["descending"]).item(position)
+        picked = []
+        for name in columns:
+            series = self.column(name)
+            null = series.is_null().item(row)
+            picked.append(None if null else _selected(_scalar(series.item(row))))
+        return {"row": int(row), "values": picked}
+
+    def find_row(self, values: list) -> int | None:
+        mask = None
+        for name, value in values:
+            series = self.column(name)
+            if value is None:
+                found = series.is_null()
+            elif series.dtype.is_float():
+                number = float(value)
+                found = series.is_nan() if math.isnan(number) else series == number
+                if math.isnan(number):
+                    # A missing value of pandas is a NaN.
+                    found = found | series.is_null()
+            elif series.dtype.is_integer():
+                found = series == int(value)
+            else:
+                found = series == value
+            found = found.fill_null(False)
+            mask = found if mask is None else mask & found
+        if mask is None:
+            return 0 if self.height else None
+        rows = mask.arg_true()
+        return int(rows.item(0)) if len(rows) else None
+
+    def marked(self, query: dict) -> int | None:
+        mark = query.get("mark")
+        if mark is None:
+            return None
+        try:
+            row = mark["row"] if mark["run"] == query["run"] else None
+            if row is None:
+                row = self.find_row(mark["values"])
+            sort = query["sort"]
+            if row is None or sort is None:
+                return row
+            order = self.order(sort["column"], sort["descending"])
+            found = (order == row).arg_true()
+            return int(found.item(0)) if len(found) else None
+        except Exception:
+            return None
+
+    def rows(self, sort: dict | None, offset: int, limit: int) -> list:
+        limit = min(limit, MAX_PAGE)
+        if sort is None:
+            page = self.frame[offset : offset + limit]
+        else:
+            order = self.order(sort["column"], sort["descending"])
+            page = self.frame[order[offset : offset + limit], :]
+        columns = [_cells(page.get_column(name)) for name in page.columns]
+        return [list(row) for row in zip(*columns)]
+
+
+def _scalar(value: Any) -> Any:
+    """A value of PyArrow or NumPy as the Python value it is."""
+    for method in ("as_py", "item"):
+        if callable(found := getattr(value, method, None)):
+            return found()
+    return value
+
+
+# The nanoseconds in the units of the times of day of Arrow.
+TIME_NANOSECONDS = {"s": 10**9, "ms": 10**6, "us": 10**3, "ns": 1}
+
+
+def _cells(series: Any) -> list:
+    """The cells of a column of a page, of a Narwhals series."""
+    if series.dtype.is_temporal():
+        import pyarrow
+
+        # Through Arrow, which has the integers the data keeps.
+        array = series.to_arrow()
+        kind = array.type
+        scale = 1
+        if pyarrow.types.is_time(kind):
+            # As those of Polars are.
+            scale = TIME_NANOSECONDS[kind.unit]
+        integer = pyarrow.int32() if kind.bit_width == 32 else pyarrow.int64()
+        return [
+            None if v is None else _physical(v * scale)
+            for v in array.cast(integer).to_pylist()
+        ]
+    return [
+        None if null else _cell(_scalar(value))
+        for value, null in zip(series.to_list(), series.is_null().to_list())
+    ]
+
+
+def _table(value: Any) -> Table:
+    library = _frames.library_of(value)
+    assert library is not None
+    if library == _frames.POLARS:
+        return Table(value)
+    return NarwhalsTable(value, library)
 
 
 def _array_table(value: Any) -> ArrayTable | None:
@@ -1144,8 +1319,8 @@ def _mismatch(value: Any, annotation: str) -> bool:
         return not isinstance(value, str)
     if annotation == "pathlib.Path":
         return not isinstance(value, Path)
-    if annotation == "polars.DataFrame":
-        return not _is_dataframe(value)
+    if annotation in _frames.ANNOTATIONS:
+        return _frames.library_of(value) != _frames.ANNOTATIONS[annotation]
     if annotation == "PIL.Image.Image":
         return not _is_pil_image(value)
     if annotation == "plexure.Image":
@@ -1179,7 +1354,10 @@ def _stored(value: Any, annotation: str) -> str | None:
 
 
 def _arguments(
-    function: Callable, values: dict[str, Any], transforms: dict[str, Callable]
+    function: Callable,
+    values: dict[str, Any],
+    transforms: dict[str, Callable],
+    frames: dict[str, str],
 ) -> tuple[list, dict[str, Any]]:
     """What ``function`` is called with: ``values``, by name, with the transforms
     of the inputs applied, and those which can only be passed by position apart."""
@@ -1188,6 +1366,15 @@ def _arguments(
             values[name] = transform(values[name])
         except Exception as error:
             raise TypeError(f"the transform of input `{name}` failed") from error
+    # After the transforms: the annotation is of what they return.
+    for name, library in frames.items():
+        if name in values:
+            try:
+                values[name] = _frames.convert(values[name], library)
+            except Exception as error:
+                raise TypeError(
+                    f"input `{name}` cannot be converted to a {library} data frame"
+                ) from error
     positional = []
     for name, parameter in inspect.signature(function).parameters.items():
         if parameter.kind is parameter.POSITIONAL_ONLY:
@@ -1376,7 +1563,7 @@ def _snapshot(result: Any, spec: dict | None):
         shown = others.get(id(value))
         if shown is None:
             if _is_dataframe(value):
-                shown = Table(value)
+                shown = _table(value)
             elif (spec is None or not _is_array(value)) and (
                 array := _array_table(value)
             ):
@@ -1870,6 +2057,9 @@ class Worker:
         self.choices: list[dict[str, list]] = []
         # What is applied to what each node's inputs are given (``transform``).
         self.transforms: list[dict[str, Callable[[Any], Any]]] = []
+        # The inputs of each node which are annotated to be data frames, with the
+        # library of each: what they are given is converted to it.
+        self.frame_inputs: list[dict[str, str]] = []
         self.decisions: list[tuple[str, list[tuple[str, Any]] | None] | None] = []
         # What the annotations are which each node's inputs are bound to.
         self.annotated: list[dict[str, tuple]] = []
@@ -2034,7 +2224,7 @@ class Worker:
             result = _store.read(stored, about, data)
             kind = about["stored_as"]
             matches = {
-                "frame": _is_dataframe,
+                "frame": lambda value: _frames.library_of(value) == about["library"],
                 # Not ``_is_array``: one without axes is a result too.
                 "array": _store._is_array,
                 "picture": _is_pil_image,
@@ -2147,6 +2337,7 @@ class Worker:
                     "stored_as": node["stored_as"],
                     "persist_mode": node.get("persist_mode", "auto"),
                     "image": node.get("image"),
+                    "library": _frames.library_named(node["returns"]),
                 }
                 if node.get("stored_as") and node["returns"] not in CONVERT
                 else None
@@ -2163,6 +2354,7 @@ class Worker:
             self.checks = [_return_check(a) for a in annotations]
             self.choices = node_choices()
             self.transforms = node_transforms()
+            self.frame_inputs = [_frames.input_libraries(f) for f in self.functions]
             self.decisions = node_decisions()
             self.annotated = node_annotations()
             self.table_classes = table_classes()
@@ -2215,10 +2407,14 @@ class Worker:
                         ) from self.unimported[arg["run"]]
                     values[arg["name"]] = self.results[arg["run"]]
                 elif arg["kind"] == "history":
-                    values[arg["name"]] = _query_frame(arg["data"])
+                    library = self.frame_inputs[node].get(arg["name"], _frames.POLARS)
+                    values[arg["name"]] = _query_frame(arg["data"], library)
                 elif arg["kind"] == "annotations":
                     layer = self.annotated[node].get(arg["name"])
-                    values[arg["name"]] = _annotations(arg["data"], arg["form"], layer)
+                    library = self.frame_inputs[node].get(arg["name"], _frames.POLARS)
+                    values[arg["name"]] = _annotations(
+                        arg["data"], arg["form"], layer, library
+                    )
                 elif arg["kind"] == "progress":
                     reporter = reporter or Reporter(self.send, run, self.threads)
                     values[arg["name"]] = reporter
@@ -2350,7 +2546,9 @@ class Worker:
 
         try:
             try:
-                positional, keywords = _arguments(function, values, transforms)
+                positional, keywords = _arguments(
+                    function, values, transforms, self.frame_inputs[node]
+                )
                 result = function(*positional, **keywords)
             finally:
                 if reporter is not None:
@@ -2403,7 +2601,7 @@ class Worker:
             except Exception as error:
                 image_error = _failure(error)["message"]
         elif _is_dataframe(result):
-            table = Table(result)
+            table = _table(result)
         else:
             table = _array_table(result)
         if images is None and _is_structured(result):

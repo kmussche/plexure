@@ -648,7 +648,13 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             inputs.push(entry);
         }
         inputs.sort_by_key(|input| input["name"].to_string());
-        made_of.push(json!({"node": n.name, "inputs": inputs}));
+        let mut entry = json!({"node": n.name, "inputs": inputs});
+        // The library which wrote the stored files reads them; only said when it
+        // is not Polars, so that other fingerprints stay as they were.
+        if n.id == id && table::OTHER_DATAFRAMES.contains(&n.returns.as_str()) {
+            entry["returns"] = Json::String(n.returns.clone());
+        }
+        made_of.push(entry);
     }
 
     let mut columns = Vec::new();
@@ -1154,6 +1160,24 @@ mod tests {
             data: vec![(crate::cache::DataSource::Query(TOTAL), digest(&data))],
         };
         assert_eq!(of_summary.row(&key), Ok(vec![Cell::Text(digest(&data))]));
+    }
+
+    #[test]
+    fn the_fingerprint_says_which_library_other_than_polars_wrote_the_files() {
+        let fingerprint = |returns: &str| {
+            let mut g = graph();
+            g.nodes[TOTAL.0].returns = returns.into();
+            g.nodes[TOTAL.0].stored_as = Some(ResultKind::Frame);
+            table(&g.build().unwrap(), TOTAL, "a.py")
+                .unwrap()
+                .fingerprint
+        };
+        let polars = fingerprint(table::DATAFRAME);
+        // As it was before other libraries were known.
+        assert!(!polars.contains("returns"));
+        let pandas = fingerprint("pandas.DataFrame");
+        assert_ne!(pandas, polars);
+        assert_ne!(fingerprint("pyarrow.Table"), pandas);
     }
 
     #[test]

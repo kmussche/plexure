@@ -282,7 +282,7 @@ for value in [frame, frame.clear(), pl.DataFrame()]:
 
 objects = pl.DataFrame({"a": pl.Series([object()], dtype=pl.Object)})
 refused(objects, about("frame"), "Error")
-refused(frame.lazy(), about("frame"), "not a Polars data frame")
+refused(frame.lazy(), about("frame"), "not a data frame")
 """
 
 

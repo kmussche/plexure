@@ -8,6 +8,9 @@ let
     ps.pytest
     ps.pip
     ps.polars
+    ps.narwhals
+    ps.pandas
+    ps.pyarrow
     ps.numpy
     ps.pillow
     ps.tifffile

@@ -102,3 +102,4 @@ with what changed while building them, are recorded here.
 | [0061](0061-libraries-declare-nodes-and-with-inputs-uses-them.md) | A library declares nodes, `with_inputs` uses them, and names are unique |
 | [0062](0062-notes-link-to-a-node-and-its-values.md) | A journal note keeps a node and its parameter values, not a picture |
 | [0063](0063-the-worker-writes-the-files-of-tables.md) | The worker writes the files of tables, asked like a picture |
+| [0064](0064-data-frames-of-other-libraries-go-through-narwhals.md) | Data frames of other libraries go through Narwhals, and are stored by their own |

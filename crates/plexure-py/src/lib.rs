@@ -17,7 +17,7 @@ use plexure_core::graph::{
 use plexure_core::job::{
     Axis as JobAxis, CodeJob, Export as JobExportSpec, Job as JobSpec, Values as AxisSpec,
 };
-use plexure_core::table::DATAFRAME;
+use plexure_core::table::{DATAFRAME, is_dataframe};
 use plexure_core::{
     Binding, Choices, DEFAULT_RECENT, DefaultValue, FIGURE, GraphBuilder, GraphError, ImageSpec,
     Input, Kind, Limits, Node as GraphNode, NodeId, PATH, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE,
@@ -310,10 +310,17 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
         if is_plotnine_composition(obj)? {
             return Ok(PLOTNINE_COMPOSE.into());
         }
-        if matches!(name.as_str(), "DataFrame" | "Image" | "Figure" | "ggplot") {
+        if matches!(
+            name.as_str(),
+            "DataFrame" | "Table" | "Image" | "Figure" | "ggplot"
+        ) {
             let module: String = obj.getattr("__module__")?.extract()?;
             match (name.as_str(), module.split('.').next()) {
                 ("DataFrame", Some("polars")) => return Ok(DATAFRAME.into()),
+                ("DataFrame", Some("pandas")) => return Ok("pandas.DataFrame".into()),
+                ("DataFrame", Some("cudf")) => return Ok("cudf.DataFrame".into()),
+                ("DataFrame", Some("modin")) => return Ok("modin.pandas.DataFrame".into()),
+                ("Table", Some("pyarrow")) => return Ok("pyarrow.Table".into()),
                 ("Image", Some("PIL")) => return Ok(PIL_IMAGE.into()),
                 ("Image", Some("plexure")) => return Ok(PLEXURE_IMAGE.into()),
                 ("Figure", Some("matplotlib")) => return Ok(FIGURE.into()),
@@ -400,7 +407,7 @@ fn is_structured(annotation: &Bound<'_, PyAny>) -> PyResult<bool> {
 fn stored_as(annotation: &Bound<'_, PyAny>) -> PyResult<Option<ResultKind>> {
     let py = annotation.py();
     match annotation_text(annotation)?.as_str() {
-        DATAFRAME => return Ok(Some(ResultKind::Frame)),
+        text if is_dataframe(text) => return Ok(Some(ResultKind::Frame)),
         PIL_IMAGE => return Ok(Some(ResultKind::Picture)),
         // Not stored: that would lose its overlays.
         PLEXURE_IMAGE => return Ok(None),
@@ -2284,6 +2291,7 @@ fn query_table(
 /// That the annotation of the input `input` of `node` fits the records of the
 /// table `class`, which has `many` of them for the same values; `batch` if the
 /// annotated images are known to be a batch.
+#[expect(clippy::too_many_arguments)]
 fn check_table_input(
     node: &str,
     input: &str,
@@ -2292,8 +2300,20 @@ fn check_table_input(
     many: bool,
     batch: Option<bool>,
     all: bool,
+    shaped: bool,
 ) -> PyResult<()> {
-    if annotation_text(annotation)? == DATAFRAME {
+    let text = annotation_text(annotation)?;
+    if text == DATAFRAME {
+        return Ok(());
+    }
+    if is_dataframe(&text) {
+        // The shape is a struct column, which only Polars is given.
+        if shaped {
+            return Err(PyTypeError::new_err(format!(
+                "node `{node}`, input `{input}`: a table of metadata with a shape can only \
+                 be a polars.DataFrame, not {text}"
+            )));
+        }
         return Ok(());
     }
     let model: String = class.getattr("__name__")?.extract()?;
@@ -3045,6 +3065,7 @@ fn register(py: Python<'_>, declared: Arc<Declaration>, name: String) -> PyResul
                 info.many,
                 batch,
                 *all,
+                info.python.shape.is_some(),
             )?;
         }
         let bound = bindings.iter().find(|(n, _)| *n == pname).map(|(_, s)| *s);

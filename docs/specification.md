@@ -2127,6 +2127,7 @@ pickled.
 | Return annotation | Stored as | Not stored |
 |---|---|---|
 | `polars.DataFrame` | Parquet, compressed as Polars does by default (zstd) | what Parquet cannot hold, such as `Object` columns |
+| `pandas.DataFrame`, `pyarrow.Table` (and Modin, cuDF) | Parquet, written and read by their own library | what its Parquet writer refuses, such as mixed `object` columns or duplicate column names; a frame inside a structured value |
 | `numpy.ndarray`, `numpy.typing.NDArray[...]` | NPY or NPZ; with `@image` a TIFF | object arrays, subclasses such as masked arrays |
 | `PIL.Image.Image` | TIFF | modes other than `1`, `L`, `LA`, `P`, `PA`, `RGB`, `RGBA`, `CMYK`, `LAB`, `I`, `F` and `I;16`; several frames |
 | dicts, lists, tuples (and subclasses), pydantic models | JSON | see below |
@@ -2680,8 +2681,9 @@ written; an interactive plot is written as the code draws it, not at the tab's z
 - **Tables** are written as `.csv`, `.tsv`, `.parquet`, `.arrow` or `.feather` (the Arrow
   IPC file format), `.json` (a list of rows), `.ndjson` or `.xlsx`; the default pattern ends
   in `.csv`. The whole table is written, at full precision: what the tab hides, its sort
-  order and formats do not count. The worker writes the file: data frames with Polars
-  (CSV and TSV refuse nested columns; `.xlsx` needs `xlsxwriter`), arrays with all their
+  order and formats do not count. The worker writes the file: data frames with their own
+  library (`.xlsx` of pandas and PyArrow through pandas)
+  (CSV and TSV refuse nested columns, of pandas they are written as text; `.xlsx` needs `xlsxwriter`), arrays with all their
   columns, named as in the tab, as CSV, TSV, JSON or NDJSON without Polars (dates and
   durations as text; `NaN` and infinity are null in JSON), and as Parquet, Arrow or Excel
   only where the script has imported Polars. A table inside a structured value is not
@@ -2772,7 +2774,7 @@ written; an interactive plot is written as the code draws it, not at the tab's z
 ## Supported data types
 Only `float`, `int`, `bool`, `str`, `pathlib.Path` (see "Paths") and types with choices (see
 below) are fully supported, plus these node outputs:
-Polars data frames (`polars.DataFrame`), numpy, torch and jax arrays of one or two axes
+data frames of Polars, pandas and PyArrow (see "Data frames"), numpy, torch and jax arrays of one or two axes
 (see "Arrays as tables"), PIL images (`PIL.Image.Image`), `plexure.Image`,
 arrays of nodes decorated with `image`, matplotlib figures, plotnine plots, ImGui views (see
 "ImGui views") and structured values (see
@@ -2845,8 +2847,30 @@ Python worker and only what is open is sent to the UI, so large and self-referen
 values stay responsive. Deeper than 100 levels, values are shown as text.
 
 ## Data frames
-A node can return a Polars data frame; downstream nodes receive it like any value. It
-cannot be a parameter. Polars is an optional dependency (`plexure[polars]`).
+A node can return a data frame of Polars (`polars.DataFrame`), pandas
+(`pandas.DataFrame`) or PyArrow (`pyarrow.Table`); downstream nodes receive it like any
+value. Those of Modin and cuDF are handled the same way, but are not tested. It cannot
+be a parameter. The libraries are optional dependencies (`plexure[polars]`,
+`plexure[pandas]`, `plexure[pyarrow]`); all but Polars need `narwhals`, which the last two
+bring. Lazy frames (a Polars `LazyFrame`, DuckDB, Ibis, Dask) are not data frames: the
+node collects them.
+
+- **Conversion:** an input annotated with a data frame of another library than the one it
+  is given (`df: pl.DataFrame` bound to a node returning pandas, also `| None`) gets it
+  converted, in the run of its node, just before the call and after `transform`. Without
+  such an annotation it gets the value as it is. What cannot be converted, such as a
+  mixed `object` column of pandas, fails the node. Conversions involving pandas need
+  `pyarrow`.
+- **pandas index:** unless it is the plain `0, 1, 2, ...` without a name, it is shown,
+  exported and converted as columns (`index` for an unnamed one). Column names are shown
+  as text, and a repeated one as `name (2)`.
+- **Missing values:** of pandas, `NaN` is a missing value.
+- **`query()`** (history and tables of metadata) gives the library the input is annotated
+  with; a table of metadata with a shape can only be a `polars.DataFrame`.
+- **`persist`:** a stored result is read with the library of the current return
+  annotation. Changing to another library makes the table of stored results no longer
+  fit, as other changes of the node's fingerprint do.
+- **Browser nodes** only know Polars.
 
 The output table has a "Show table" button (the size of the data frame is in the node's
 menu), which opens (or closes) a tab with the table. Several can be open at once.

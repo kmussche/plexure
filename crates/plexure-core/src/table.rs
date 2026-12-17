@@ -21,9 +21,24 @@ pub use temporal::{
 /// How a return annotation of a Polars data frame appears in the graph.
 pub const DATAFRAME: &str = "polars.DataFrame";
 
+/// How return annotations of the data frames of other libraries appear in the
+/// graph: pandas, PyArrow, Modin and cuDF (as `ANNOTATIONS` in
+/// `plexure/_frames.py`). The worker looks at them through Narwhals.
+pub const OTHER_DATAFRAMES: [&str; 4] = [
+    "pandas.DataFrame",
+    "pyarrow.Table",
+    "modin.pandas.DataFrame",
+    "cudf.DataFrame",
+];
+
+/// Whether `annotation` is of a data frame of some library.
+pub fn is_dataframe(annotation: &str) -> bool {
+    annotation == DATAFRAME || OTHER_DATAFRAMES.contains(&annotation)
+}
+
 /// Whether the live view can show results of nodes annotated to return this.
 pub fn is_supported_output(annotation: &str) -> bool {
-    annotation == DATAFRAME
+    is_dataframe(annotation)
         || annotation == PIL_IMAGE
         || annotation == PLEXURE_IMAGE
         || annotation == FIGURE

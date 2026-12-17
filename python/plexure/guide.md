@@ -49,9 +49,10 @@ views, keeping results, and then the advanced features. The command line is last
   machine and when listening there, unless `--allow-root-change` is given, with which
   anyone who can reach the server can run any Python file of its machine.
 
-Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow, tifffile),
-`plexure[pydantic]`, `plexure[plot]` (matplotlib), `plexure[plotnine]`, `plexure[imgui]`
-(Dear ImGui Bundle, for views).
+Optional dependencies: `plexure[polars]`, `plexure[pandas]` and `plexure[pyarrow]` (both
+with Narwhals), `plexure[image]` (numpy, Pillow, tifffile), `plexure[pydantic]`,
+`plexure[plot]` (matplotlib), `plexure[plotnine]`, `plexure[imgui]` (Dear ImGui Bundle,
+for views).
 
 ### User interface
 
@@ -450,10 +451,15 @@ def answer(question: float) -> float:
 Outputs can be any type, and any value is passed to downstream nodes. Besides what a parameter
 can be (see "Parameter types"), these are shown:
 
-- `polars.DataFrame`: "Show table" (📋), sortable, with hideable columns and a menu for the
+- `polars.DataFrame`, `pandas.DataFrame`, `pyarrow.Table`: "Show table" (📋), sortable, with hideable columns and a menu for the
   number format of float columns (decimals or scientific); columns are resized by dragging
   the edge of their header (double click: fit to the contents; "Columns" has "Fit columns"
   hides the row numbers and the column types);
+  An input annotated with another of these libraries than it is given gets the frame
+  converted (`df: pl.DataFrame` bound to a node returning pandas); without such an
+  annotation it gets it as it is. A pandas index which says something becomes columns
+  where the frame is shown, exported or converted. Lazy frames are not shown: collect
+  them. Modin and cuDF are handled too, but not tested;
 - numpy, torch and jax arrays of one or two axes: "Show table" too, a column of values or
   a grid (see "Arrays as tables");
 - `PIL.Image.Image`, `plexure.Image`, and arrays with `@image`: "Show image" (🖼), with
@@ -1113,12 +1119,13 @@ def summary(experiments: pl.DataFrame) -> str:
   again whenever Plexure changes what is stored (a new result, 🗑).
 - `cache` and `persist` work on it: results are kept by the data they were computed from,
   so the data frame must be all it reads from `experiment`.
-- Polars is needed. Browser nodes cannot use `query`.
+- The library the input is annotated with is needed. Browser nodes cannot use `query`, and
+  know only Polars data frames.
 
 What can be kept depends on the return annotation:
 
 - `float`, `int`, `bool` and `str`: in the database itself.
-- `polars.DataFrame`: a Parquet file.
+- Data frames of Polars, pandas and PyArrow: a Parquet file, written by their own library.
 - `np.ndarray` (or `numpy.typing.NDArray[...]`): an NPY file, or with `@image` a TIFF.
 - `PIL.Image.Image`: a TIFF file.
 - dicts, lists, tuples and pydantic models: a JSON file. Arrays, data frames and images

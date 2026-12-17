@@ -15,6 +15,9 @@ let
       ps.pytest
       ps.pytest-playwright
       ps.polars
+      ps.narwhals
+      ps.pandas
+      ps.pyarrow
       ps.numpy
       ps.pillow
       ps.tifffile

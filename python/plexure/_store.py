@@ -23,6 +23,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from plexure import _frames
+
 # The largest value kept in the database itself; a larger one goes into a file.
 MAX_INLINE = 64 << 20
 # The deepest structure stored, and how deep its JSON may be: what reads it in
@@ -82,8 +84,7 @@ def _is_array(value: Any) -> bool:
 
 
 def _is_frame(value: Any) -> bool:
-    polars = sys.modules.get("polars")
-    return polars is not None and isinstance(value, polars.DataFrame)
+    return _frames.library_of(value) is not None
 
 
 def _is_picture(value: Any) -> bool:
@@ -100,10 +101,11 @@ def _model_class():
 
 
 def _frame(value: Any):
+    library = _frames.library_of(value)
     # Not subclasses, which would not come back as what they are.
-    if type(value) is not sys.modules["polars"].DataFrame:
+    if library is None or type(value) is not _frames._class(library):
         raise Unstorable(f"a {_name(value)} cannot be stored")
-    return "parquet", value.write_parquet
+    return "parquet", lambda file: _frames.write_parquet(value, library, file)
 
 
 def _check_array(value) -> None:
@@ -284,6 +286,12 @@ class _Encoder:
             _check_array(value)
             return self.file("array", *_array(value, self.spec, self.compress))
         if _is_frame(value):
+            # Read back with Polars: what is in a structure has no annotation
+            # which says which library it is of.
+            if _frames.library_of(value) != _frames.POLARS:
+                raise Unstorable(
+                    f"a {_name(value)} inside another value cannot be stored"
+                )
             return self.file("frame", *_frame(value))
         if _is_picture(value):
             return self.file("picture", *_picture(value, self.compress))
@@ -438,7 +446,7 @@ def _write(value: Any, node: dict, target: dict) -> dict:
     if kind == "structured":
         return _write_structured(value, node, target)
     expected, check = {
-        "frame": ("a Polars data frame", _is_frame),
+        "frame": ("a data frame", _is_frame),
         "array": ("a numpy array", _is_array),
         "picture": ("a PIL image", _is_picture),
     }[kind]
@@ -510,11 +518,9 @@ def _read_array(path: Path) -> Any:
     return numpy.array(data, dtype=numpy.dtype(about["dtype"]), order="C")
 
 
-def _read_frame(path: Path) -> Any:
-    import polars
-
+def _read_frame(path: Path, library: str = _frames.POLARS) -> Any:
     # From memory: a path would be taken as a pattern.
-    return polars.read_parquet(io.BytesIO(path.read_bytes()))
+    return _frames.read_parquet(path.read_bytes(), library)
 
 
 def _read_picture(path: Path) -> Any:
@@ -601,7 +607,7 @@ def read(stored: dict, node: dict, data: str | None) -> Any:
     path = _inside(base, stored["file"])
     kind = node["stored_as"]
     if kind == "frame":
-        return _read_frame(path)
+        return _read_frame(path, node.get("library", _frames.POLARS))
     if kind == "array":
         return _read_array(path)
     if kind == "picture":

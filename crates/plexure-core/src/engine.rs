@@ -21,7 +21,7 @@ use crate::history::{Outcome, RunContext, RunParam};
 use crate::protocol::{
     AnnotationForm, Arg, Displayed, Failure, Output, ParamArg, Request, RunId, StoreTo, Written,
 };
-use crate::table::DATAFRAME;
+use crate::table::is_dataframe;
 
 mod annotating;
 mod chosen;
@@ -4022,7 +4022,7 @@ impl Engine {
                 match self.annotation_data(context, table, all) {
                     Ok(Some((data, found))) => args.push(Arg::Annotations {
                         name: input.name.clone(),
-                        form: match (input.ty == DATAFRAME, found.many, found.batch) {
+                        form: match (is_dataframe(&input.ty), found.many, found.batch) {
                             (true, ..) => AnnotationForm::Frame,
                             (false, false, _) => AnnotationForm::One,
                             (false, true, false) => AnnotationForm::List,

@@ -19,6 +19,8 @@ classifiers = [
 
 [project.optional-dependencies]
 polars = [ "polars>=1" ]
+pandas = [ "pandas>=2", "pyarrow>=15", "narwhals>=2" ]
+pyarrow = [ "pyarrow>=15", "narwhals>=2" ]
 image = [ "numpy>=1.24", "pillow>=10.1", "tifffile>=2023.7" ]
 pydantic = [ "pydantic>=2" ]
 plot = [ "matplotlib>=3.8" ]

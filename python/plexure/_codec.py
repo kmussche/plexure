@@ -16,6 +16,8 @@ import sys
 from pathlib import Path, PurePath
 from typing import Any
 
+from plexure import _frames
+
 # The most bytes one result may encode to.
 MAX_BYTES = 256 * 1024 * 1024
 
@@ -64,7 +66,7 @@ class _Encoder:
             return {"t": "enum", "cls": _reference(cls), "v": self.encode(value.value)}
         if isinstance(value, tuple) and hasattr(cls, "_fields"):
             return {"t": "named", "cls": _reference(cls), "v": self.many(value)}
-        for kind in (self.model, self.numpy, self.polars, self.pil):
+        for kind in (self.model, self.numpy, self.polars, self.other_frame, self.pil):
             encoded = kind(value)
             if encoded is not None:
                 return encoded
@@ -114,6 +116,13 @@ class _Encoder:
         # The oldest layout, which the older Polars of Pyodide reads too.
         value.write_ipc(buffer, compat_level=polars.CompatLevel.oldest())
         return {"t": "frame", "v": self.blob(buffer.getvalue())}
+
+    def other_frame(self, value: Any) -> dict | None:
+        library = _frames.library_of(value)
+        if library is None or library == _frames.POLARS:
+            return None
+        data = self.blob(_frames.to_ipc(value, library))
+        return {"t": "frame", "library": library, "v": data}
 
     def pil(self, value: Any) -> dict | None:
         image = sys.modules.get("PIL.Image")
@@ -194,6 +203,8 @@ def _decode(data: Any) -> Any:
         array = numpy.load(io.BytesIO(base64.b64decode(value)), allow_pickle=False)
         return array[()] if kind == "scalar" else array
     if kind == "frame":
+        if "library" in data:
+            return _frames.from_ipc(base64.b64decode(value), data["library"])
         import polars
 
         return polars.read_ipc(io.BytesIO(base64.b64decode(value)))
