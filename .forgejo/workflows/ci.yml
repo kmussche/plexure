@@ -10,6 +10,12 @@ on:
     branches: ["**"]
     tags: ["v*"]
 
+# The derivations of the check compile Rust, several at once: bound the memory they take.
+env:
+  NIX_CONFIG: |
+    max-jobs = 2
+    cores = 4
+
 jobs:
   check:
     runs-on: ${{ vars.RUNNER }}
