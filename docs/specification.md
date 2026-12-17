@@ -162,6 +162,7 @@ so that a session started again has them.
 | `confirm NODE` | Confirms the call the node waits for, its own or upstream. The user should decide this, also when an agent types it. |
 | `cancel NODE` | Asks its run to stop; only of cancellable nodes. Does not load a changed file first. |
 | `resume NODE` | Runs a cancelled node after all. |
+| `disable NODE`, `enable NODE` | Disables a node, or enables it again (see "Disabled nodes"). One disabled in the code cannot be enabled. |
 | `recompute NODE` | As in the UI. |
 | `clear NODE` | As 🗑 in the UI: removes the stored results of the node and of what depends on it, in the database (files included) and in memory. What is shown stays. A table which no longer fits is made again (see "Origin, recomputing and clearing"). |
 | `history NODE` | Prints rows of the stored results of a `persist` node, like those of a data frame. |
@@ -1753,6 +1754,38 @@ A node returning a `Parameter` cannot be lazy: importing the file fails. A lazy 
 A node which only branches of conditional bindings take is on demand in the same way, see
 "Conditional bindings".
 
+## Disabled nodes
+A node can be **disabled**: it is not computed, and neither is what takes something from
+it. Nodes are enabled unless said otherwise.
+
+- **By hand**: "🚫 Disable" and "Enable" in the menu of its box in the graph and of its row
+  in the outputs, `UiAction::SetDisabled` behind both, and `plexure disable NODE` and
+  `enable NODE`. It holds for the file, in every scope and job, not per scope. It is kept
+  by node name in the database of results, across reloads and restarts; a name the file
+  does not have for a while is kept.
+- **In the code**: `@node(disable=True)`. It cannot be enabled in the UI or on the command
+  line, whose entry is shown but disabled.
+- **What it spreads to**: what takes its result, directly or further down: data inputs
+  (also ones with overrides), the node deciding a conditional binding, and what takes a
+  parameter it defines. Only the branch of a conditional binding in use counts. What is
+  merely ordered after it is not disabled: the node an overlay is drawn on, one which edits
+  or queries a table of metadata, and a history query, which reads what the database has.
+- **Computing**: a disabled node has no result and no error. What there was of it is let
+  go, runs underway are stale (and asked to stop, if they can be), and stored results are
+  not loaded. Kept results (`cache`, `persist`) stay, and are used once it is enabled.
+  A lazy node or a `confirm` one does not ask while disabled.
+- **Parameters** are not disabled by hand. One which only disabled nodes take is grayed,
+  in the graph and in Parameters; it can still be edited.
+- **A parameter without a value** disables what needs it in the same way: those nodes and
+  what takes from them are faded until it has one. They say "waiting for input".
+- **Shown**: the box in the graph is faded and marked 🚫 (its hover says why), the name and
+  value of its row in the outputs are faded, and the row says "disabled", "disabled in the
+  code" or "upstream disabled: NODE". Its tabs and previews stay, faded, with what they
+  showed, marked "disabled"; nothing more is asked of the old result.
+- **Jobs**: a combination whose targets need a disabled node does not run, and fails saying
+  which node is disabled. Automatic jobs which need a node start over when it is disabled
+  or enabled.
+
 ## Debug display
 `plexure.display(value, label=None)` shows a value from inside the body of a node function.
 `value` can be anything which is shown as the result of a node: values of the types of
@@ -1960,7 +1993,8 @@ and `@` within a part.
 
 The values of `keep_recent` parameters (see "Recent values") are in a table of their own,
 `plexure_recent`, made when first needed; it does not change the format of the database. Likewise
-the jobs of a script (see "Jobs") are in `plexure_jobs` (script, id, the job as JSON).
+the jobs of a script (see "Jobs") are in `plexure_jobs` (script, id, the job as JSON), and the nodes disabled by hand (see
+"Disabled nodes") in `plexure_disabled` (script, node).
 
 "Upstream" does not go through a query: the parameters, versions and nodes above a queried
 node are not upstream of the nodes querying it.
@@ -2208,7 +2242,7 @@ columns:
 - **Archived metadata**: what `archive` put aside, `<table>@archived@<time>` and
   `<table>@archived@draft@<time>`;
 - **Recent values** (`plexure_recent`), **Bookkeeping** (`plexure_tables`,
-  `plexure_metadata`, `plexure_metadata_format`, `plexure_jobs`, SQLite's own) and **Other tables**,
+  `plexure_metadata`, `plexure_metadata_format`, `plexure_jobs`, `plexure_disabled`, SQLite's own) and **Other tables**,
   which something else made; these are left alone.
 
 The panel reads the database when it is shown, after a reload and after a change (🔄 reads

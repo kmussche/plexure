@@ -264,6 +264,7 @@ impl Mock {
             nodes: state.engine.node_states().to_vec(),
             cached: state.engine.cached(),
             flushes: state.engine.flushes().clone(),
+            disabled_nodes: state.engine.disabled_nodes().clone(),
             displays: state.engine.displays(),
             selected: state.engine.selected().to_vec(),
             annotations: state.annotations.clone(),
@@ -799,6 +800,16 @@ impl Backend for Mock {
                 s.calls.push(format!("recompute {}", node.0));
                 let context = Self::context(s, context);
                 s.engine.recompute_in(context, node);
+            }),
+            UiAction::SetDisabled { node, disabled } => self.update(|s| {
+                let word = if disabled { "disable" } else { "enable" };
+                s.calls.push(format!("{word} {node}"));
+                let mut names = s.engine.disabled_nodes().clone();
+                match disabled {
+                    true => names.insert(node),
+                    false => names.remove(&node),
+                };
+                s.engine.set_disabled_nodes(names);
             }),
             UiAction::ClearResults { node } => self.update(|s| {
                 s.calls.push(format!("clear {}", node.0));

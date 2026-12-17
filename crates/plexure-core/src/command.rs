@@ -337,6 +337,10 @@ pub enum NodeCommand {
     /// Remove what is stored of it and what depends on it, in the database
     /// and in memory.
     Clear,
+    /// Switch it off: it and what takes from it are not computed.
+    Disable,
+    /// Switch it on again.
+    Enable,
 }
 
 /// What [`Command::Content`] asks for.
@@ -620,6 +624,12 @@ pub enum Status {
     },
     /// A node computed on demand (lazy, or only a branch) which nothing needs.
     Idle,
+    /// Switched off: itself, or `node` upstream of it.
+    Disabled {
+        node: String,
+        /// In the code, so that it cannot be switched on.
+        code: bool,
+    },
     /// Computed in browsers.
     Browser,
 }
@@ -915,6 +925,10 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
             node: name_of(*node),
         },
         Some(NodeState::Idle) => Status::Idle,
+        Some(NodeState::Disabled { node }) => Status::Disabled {
+            node: name_of(*node),
+            code: graph.node(*node).is_some_and(|n| n.disabled),
+        },
         Some(NodeState::Browser) => Status::Browser,
         Some(NodeState::Waiting) | None => {
             let needed: BTreeSet<ParamKey> = required(graph, id)
@@ -1078,6 +1092,10 @@ fn summary(status: &Status) -> String {
             format!("`{node}` has to be confirmed (`plexure confirm {node}`)")
         }
         Status::Idle => "idle (on demand: `plexure show` computes it)".into(),
+        Status::Disabled { node, code: true } => format!("disabled: the code disables `{node}`"),
+        Status::Disabled { node, code: false } => {
+            format!("disabled: `plexure enable {node}` switches it on")
+        }
         Status::Browser => "computed in the browser, so not available here".into(),
     }
 }

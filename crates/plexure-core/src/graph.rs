@@ -462,6 +462,10 @@ pub struct Node {
     /// Only computed once something shows or needs its result.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lazy: bool,
+    /// Switched off in the code: it is not computed, nor is what takes from
+    /// it, and the user cannot switch it on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
     /// What shows its results, if they are seen in a tab of their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<ViewKind>,
@@ -495,6 +499,7 @@ impl Node {
             worker: None,
             confirm: false,
             lazy: false,
+            disabled: false,
             view: None,
             stored_as: None,
             select: Vec::new(),

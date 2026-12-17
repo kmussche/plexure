@@ -395,3 +395,18 @@ fn what_waits_for_an_overridden_result_says_so() {
     assert_eq!((call.node.0, *context), (COMPARE, ROOT));
     assert_eq!(call.waits_for, Some(NodeId(SOLVE)));
 }
+
+#[test]
+fn what_overrides_a_disabled_node_is_disabled() {
+    let mut e = solving(false, false, "fast");
+    finish(&mut e);
+    e.set_disabled_nodes(["solve".to_owned()].into());
+    let by = NodeState::Disabled {
+        node: NodeId(SOLVE),
+    };
+    assert_eq!(e.node_states(), [by.clone(), by]);
+    assert!(finish(&mut e).is_empty());
+    e.set_disabled_nodes(BTreeSet::new());
+    assert!(!finish(&mut e).is_empty());
+    assert!(matches!(e.node_states()[COMPARE], NodeState::Done { .. }));
+}

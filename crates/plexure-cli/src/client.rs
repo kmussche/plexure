@@ -562,7 +562,7 @@ pub fn act(
     let code = conclude(&report, json, command::render);
     // Having been cancelled is what was asked for.
     Ok(match action {
-        NodeCommand::Cancel if code == FAILED => 0,
+        NodeCommand::Cancel | NodeCommand::Disable if code == FAILED => 0,
         _ => code,
     })
 }

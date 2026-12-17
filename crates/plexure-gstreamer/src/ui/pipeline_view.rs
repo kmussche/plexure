@@ -285,8 +285,16 @@ pub(crate) fn show(pipelines: &mut Pipelines, host: &mut Host, ui: &mut Ui, name
                 .map(|n| n.id);
             match id.map(|id| host.not_done(id)) {
                 Some(NotThere::Computing(text)) => {
+                    let disabled = id.is_some_and(|id| {
+                        matches!(
+                            host.snapshot().nodes.get(id.0),
+                            Some(plexure_core::NodeState::Disabled { .. })
+                        )
+                    });
                     ui.horizontal(|ui| {
-                        spinner(ui);
+                        if !disabled {
+                            spinner(ui);
+                        }
                         ui.label(text);
                     });
                 }

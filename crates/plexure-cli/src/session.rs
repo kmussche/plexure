@@ -236,6 +236,37 @@ impl Computed {
         }
     }
 
+    /// Switches the node called `name` off or on again, and keeps that in the
+    /// database of results.
+    fn set_disabled(&mut self, name: &str, disabled: bool) -> Result<(), String> {
+        let engine = self.driver.engine();
+        let graph = engine.graph();
+        let node = graph.nodes().iter().find(|n| n.name == name);
+        let mut names = engine.disabled_nodes().clone();
+        if disabled {
+            node.ok_or_else(|| format!("there is no node `{name}`"))?;
+            names.insert(name.to_owned());
+        } else {
+            if node.is_some_and(|n| n.disabled) {
+                return Err(format!(
+                    "`{name}` is disabled in the code (`@node(disable=True)`)"
+                ));
+            }
+            names.remove(name);
+        }
+        if &names == engine.disabled_nodes() {
+            return Ok(());
+        }
+        let saved = self
+            .location()
+            .and_then(|location| results_db::save_disabled(&location, &names));
+        if let Err(why) = saved {
+            eprintln!("error: what is disabled cannot be saved: {why}");
+        }
+        self.driver.engine_mut().set_disabled_nodes(names);
+        Ok(())
+    }
+
     /// Changes the scopes: `edit` is given the tree, with the values the
     /// engine has in it, the contexts of the clients and the engine (to move
     /// what is below a scope which goes); then the engine is made to have what
@@ -565,6 +596,21 @@ impl State {
         found.unwrap_or_else(|why| {
             eprintln!("error: the saved scopes cannot be read: {why}");
             None
+        })
+    }
+
+    /// The names of the nodes switched off of the file at `path`, as its
+    /// database of results has them.
+    fn saved_disabled(&self, path: Option<&Path>) -> BTreeSet<String> {
+        let Some(path) = path else {
+            return BTreeSet::new();
+        };
+        let source = &self.source;
+        let found = results_db::locate(path, source.database(), source.data_storage())
+            .and_then(|location| results_db::load_disabled(&location));
+        found.unwrap_or_else(|why| {
+            eprintln!("error: what is disabled cannot be read: {why}");
+            BTreeSet::new()
         })
     }
 
@@ -1351,6 +1397,16 @@ impl Session {
         result
     }
 
+    /// Switches the node called `node` of the file shown off or on again, see
+    /// [`UiAction::SetDisabled`].
+    pub fn set_disabled(&self, node: &str, disabled: bool) -> Result<(), String> {
+        let mut state = self.lock();
+        state.release();
+        let result = state.shown.set_disabled(node, disabled);
+        self.inner.publish(&mut state);
+        result
+    }
+
     /// Does `edit` to the scopes of the file shown, publishing the outcome.
     fn edit_scopes<R>(
         &self,
@@ -1973,6 +2029,11 @@ impl Session {
             }
             NodeCommand::Clear => {
                 state.shown.engine_mut().clear_results(node);
+            }
+            NodeCommand::Disable | NodeCommand::Enable => {
+                let disable = action == NodeCommand::Disable;
+                state.release();
+                state.shown.set_disabled(name, disable)?;
             }
             NodeCommand::Resume => {
                 let cancelled = NodeState::Cancelled { node };
@@ -2757,6 +2818,11 @@ impl Session {
                     eprintln!("error: scope {scope}: {why}");
                 }
             }
+            UiAction::SetDisabled { node, disabled } => {
+                if let Err(why) = self.set_disabled(&node, disabled) {
+                    eprintln!("error: {why}");
+                }
+            }
             UiAction::SaveJob { job, freeze } => {
                 if let Err(why) = self.save_job_for(client, freeze, job) {
                     eprintln!("error: job: {why}");
@@ -2980,6 +3046,7 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
         root: Some(state.source.root_name()),
         can_change_root: state.root_access != RootAccess::Nobody,
         file: state.source.file_name(),
+        disabled_nodes: shown.engine().disabled_nodes().clone(),
         graph_file: shown.path().map(|p| state.source.name_of(&p)),
         error: state.error.clone(),
         loading: state.loading.is_some(),
@@ -3369,6 +3436,8 @@ impl Inner {
             let mut engine = state.new_engine();
             engine.set_database(database);
             engine.set_recent_values(recent);
+            // Before the graph, so that nothing of them is run.
+            engine.set_disabled_nodes(state.saved_disabled(path.as_deref()));
             let saved = state.saved_scopes(path.as_deref());
             let Computed {
                 scopes,

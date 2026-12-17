@@ -34,6 +34,8 @@ pub(crate) const FULLSCREEN: &str = "⛶";
 pub(crate) const EXIT_FULLSCREEN: &str = "🗕";
 
 pub(crate) const RECOMPUTE: &str = "🔄";
+/// Disables or enables a node.
+pub(crate) const DISABLE: &str = "🚫";
 /// Runs what was stopped, or not run yet.
 pub(crate) const RUN: &str = "▶";
 pub(crate) const CONFIRM: &str = "✔";
@@ -106,6 +108,7 @@ pub(crate) const ALL: &[&str] = &[
     FULLSCREEN,
     EXIT_FULLSCREEN,
     RECOMPUTE,
+            DISABLE,
     RUN,
     CONFIRM,
     CANCEL,

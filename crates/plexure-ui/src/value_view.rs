@@ -312,7 +312,8 @@ pub(crate) fn not_done_in(
             NodeState::Pending
             | NodeState::Running { .. }
             | NodeState::Blocked { .. }
-            | NodeState::Idle,
+            | NodeState::Idle
+            | NodeState::Disabled { .. },
         ) => NotThere::Computing(text),
         _ => NotThere::Gone(text),
     }
@@ -336,6 +337,7 @@ pub(crate) fn not_displayed(
             | NodeState::Idle
             | NodeState::Waiting,
         ) => NotThere::Computing("Waiting for the node to run…".into()),
+        Some(NodeState::Disabled { .. }) => NotThere::Computing("The node is disabled.".into()),
         _ => NotThere::Gone("The node has not displayed anything.".into()),
     }
 }

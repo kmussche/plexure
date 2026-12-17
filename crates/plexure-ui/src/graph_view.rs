@@ -7,7 +7,7 @@ use crate::pyodide_icon;
 use crate::{Highlight, Relation, Selection};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
-use plexure_core::{Binding, Edge, EdgeKind, Graph, Metadata, Node, ParamKey, Vertex};
+use plexure_core::{Binding, Edge, EdgeKind, Graph, Metadata, Node, NodeId, ParamKey, Vertex};
 use plexure_core::{Origin, Query};
 
 pub(crate) const PARAM_COLOR: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x2b);
@@ -31,6 +31,8 @@ pub struct Interaction {
     pub modifiers: egui::Modifiers,
     /// The context menu of a box was opened.
     pub menu_opened: Option<Selection>,
+    /// "Disable" or "Enable" was chosen in the context menu of a node.
+    pub switched: Option<NodeId>,
     /// "Reset layout of selected" was chosen in the context menu of a box.
     pub reset_selected: bool,
     /// An edge was clicked: it is kept shown.
@@ -233,6 +235,7 @@ fn box_area(
     locked: bool,
     what: Selection,
     done: &mut Interaction,
+    switch: Option<&crate::disabled::Switch>,
 ) {
     let sense = if locked {
         Sense::click()
@@ -258,6 +261,15 @@ fn box_area(
         done.menu_opened = Some(what);
     }
     response.context_menu(|ui| {
+        if let (Selection::Node(node), Some(switch)) = (what, switch) {
+            let text = format!("{} {}", icons::DISABLE, switch.text());
+            let button = ui.add_enabled(switch.enabled, egui::Button::new(text));
+            let button = button.on_hover_text(switch.hint());
+            if button.on_disabled_hover_text(switch.hint()).clicked() {
+                done.switched = Some(node);
+                ui.close();
+            }
+        }
         if ui.button("Reset layout of selected").clicked() {
             done.reset_selected = true;
             ui.close();
@@ -307,6 +319,12 @@ pub(crate) struct NodeMarks {
     pub previewing: bool,
     /// The database has stored results of it which can be shown as a table.
     pub stored: bool,
+    /// Why its box is faded: it is disabled, or lacks a value.
+    pub faded: Option<String>,
+    /// It is disabled, by itself or from upstream.
+    pub disabled: bool,
+    /// What its menu offers; `None` in tests which need no menu.
+    pub switch: Option<crate::disabled::Switch>,
 }
 
 /// Side of a mark drawn as text.
@@ -359,6 +377,12 @@ fn text_mark(
 fn declared_marks(ui: &mut Ui, header: Rect, x: f32, node: &Node, marks: &NodeMarks) -> f32 {
     let from = x;
     let mut x = x;
+    if marks.disabled
+        && let Some(why) = &marks.faded
+    {
+        text_mark(ui, header, x, node, icons::DISABLE, false, false, why);
+        x += TEXT_MARK_WIDTH;
+    }
     let came = |origin: Origin, name: &str| match marks.result {
         Some(o) if o == origin => format!(" · the current result came from the {name}"),
         Some(_) => format!(" · the current result did not come from the {name}"),
@@ -520,7 +544,7 @@ fn draw_table(
     let stroke = Stroke::new(1.5, DATABASE_COLOR.gamma_multiply(0.8));
     let rect = layout.tables[table.id.0];
     let id = Id::unique(("table-box", table.id.0));
-    box_area(ui, rect, id, locked, Selection::Table(table.id), done);
+    box_area(ui, rect, id, locked, Selection::Table(table.id), done, None);
     let relation = highlight.tables.get(&table.id).copied();
     let painter = ui.painter();
     painter.rect(
@@ -656,13 +680,16 @@ pub(crate) fn draw(
             parameter: parameter.id,
         };
         // Nothing in use is affected by what is not in use.
-        ui.set_opacity(if graph.parameter_in_use(key) {
+        let disabled = |n: &NodeId| marks.get(n.0).is_some_and(|m| m.disabled);
+        let takers = graph.downstream_set(key);
+        let off_alone = !takers.is_empty() && takers.iter().all(disabled);
+        ui.set_opacity(if graph.parameter_in_use(key) && !off_alone {
             1.0
         } else {
             UNUSED_OPACITY
         });
         let id = Id::unique(("parameter-box", i));
-        box_area(ui, rect, id, locked, Selection::Parameter(key), &mut done);
+        box_area(ui, rect, id, locked, Selection::Parameter(key), &mut done, None);
         let relation = highlight.params.get(&key).copied();
         ui.painter().rect(
             rect,
@@ -704,13 +731,23 @@ pub(crate) fn draw(
     }
     for node in graph.nodes() {
         let rect = layout.nodes[node.id.0];
-        ui.set_opacity(if graph.inactive(node.id) {
+        let faded = marks.get(node.id.0).and_then(|m| m.faded.as_ref());
+        ui.set_opacity(if graph.inactive(node.id) || faded.is_some() {
             UNUSED_OPACITY
         } else {
             1.0
         });
         let id = Id::unique(("node-box", node.id.0));
-        box_area(ui, rect, id, locked, Selection::Node(node.id), &mut done);
+        let switch = marks.get(node.id.0).and_then(|m| m.switch.as_ref());
+        box_area(
+            ui,
+            rect,
+            id,
+            locked,
+            Selection::Node(node.id),
+            &mut done,
+            switch,
+        );
         let relation = highlight.nodes.get(&node.id).copied();
         let doc = node.doc_summary();
         let painter = ui.painter();

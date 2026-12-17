@@ -12,6 +12,7 @@ mod annotation_view;
 mod clear_dialog;
 mod database_view;
 mod diagnose_view;
+mod disabled;
 mod dock;
 mod docs_view;
 mod file_view;
@@ -1874,6 +1875,9 @@ impl PlexureApp {
         if let Some((_, edge)) = self.pinned_edge {
             graph_view::show_pinned(ui, &self.snapshot.graph, &edge);
         }
+        if let Some(node) = interaction.switched {
+            self.switch_node(ui.ctx(), node);
+        }
         if let Some(node) = interaction.stored_clicked {
             live_view::toggle_stored(self, node);
             ui.ctx().request_repaint();
@@ -1997,7 +2001,17 @@ impl PlexureApp {
                 let name = name(plexure_core::NodeId(i)).filter(|_| blocked)?;
                 Some((name, Awaited::Confirmation))
             });
-        let overlays: BTreeMap<_, _> = progress.chain(blocked).collect();
+        let disabled = self
+            .snapshot
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, state)| {
+                let off = matches!(state, NodeState::Disabled { .. });
+                let name = name(plexure_core::NodeId(i)).filter(|_| off)?;
+                Some((name, Awaited::Disabled))
+            });
+        let overlays: BTreeMap<_, _> = progress.chain(blocked).chain(disabled).collect();
         ui.data_mut(|data| {
             data.insert_temp(egui::Id::unique(OVERLAYS), NodeOverlays::new(overlays));
         });
@@ -2018,6 +2032,8 @@ enum Awaited {
     Progress(plexure_core::Progress, f64),
     /// Nothing happens until the user confirms.
     Confirmation,
+    /// It is disabled: nothing happens until it is enabled.
+    Disabled,
 }
 
 /// That by node name, for what is drawn without the app at hand.
@@ -2049,8 +2065,12 @@ pub(crate) fn updating_overlay(ui: &mut Ui, area: Rect, label: &str) {
     let node = label.split('[').next().unwrap_or(label);
     let overlays = ui.data(|data| data.get_temp::<NodeOverlays>(egui::Id::unique(OVERLAYS)));
     let awaited = overlays.as_ref().and_then(|all| all.get(node)).copied();
-    if let Some(Awaited::Confirmation) = awaited {
-        let text = "outdated: waiting for confirmation";
+    let still = match awaited {
+        Some(Awaited::Confirmation) => Some("outdated: waiting for confirmation"),
+        Some(Awaited::Disabled) => Some("disabled"),
+        _ => None,
+    };
+    if let Some(text) = still {
         let font = egui::TextStyle::Body.resolve(ui.style());
         let color = ui.visuals().strong_text_color();
         let painter = ui.painter_at(area);

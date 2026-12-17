@@ -261,6 +261,10 @@ impl Follower {
             .driver
             .engine_mut()
             .follow_digests(&server.storing.digests);
+        following
+            .driver
+            .engine_mut()
+            .set_disabled_nodes(server.disabled_nodes.clone());
         following.driver.engine_mut().follow(
             &server.params,
             &server.nodes,

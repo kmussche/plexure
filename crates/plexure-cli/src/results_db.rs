@@ -9,7 +9,7 @@ use plexure_core::annotations;
 use plexure_core::database::{
     self, ARCHIVED, Bookkeeping, Cell, FORMAT as FORMAT_COLUMN, Inventory, METADATA_FORMATS,
     METADATA_TABLES, Mismatched, JOBS_TABLE as JOBS, RECENT_TABLE as RECENT, RESULT, RESULT_TABLES as TABLES,
-    ResultType, SCOPES_TABLE as SCOPES, Shown, Stored, Table, TableAction, TableEntry, TableKind,
+    DISABLED_TABLE as DISABLED, ResultType, SCOPES_TABLE as SCOPES, Shown, Stored, Table, TableAction, TableEntry, TableKind,
 };
 use plexure_core::{Database, Graph, Job, MetadataId, RecentValues, Results, SavedScopes};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
@@ -1966,6 +1966,63 @@ pub fn save_scopes(location: &Location, scopes: &SavedScopes) -> Result<(), Stri
         )
         .map(|_| ())
         .map_err(sql)
+}
+
+/// The names of the nodes switched off of the script of `location`, one row
+/// each. Nothing is made by looking.
+pub fn load_disabled(location: &Location) -> Result<BTreeSet<String>, String> {
+    if !location.path.exists() {
+        return Ok(BTreeSet::new());
+    }
+    let sql = |e: rusqlite::Error| e.to_string();
+    let results = SqliteResults::open(&location.path)?;
+    let connection = results.connection;
+    let exists: Option<String> = connection
+        .query_row(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+            [DISABLED],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    if exists.is_none() {
+        return Ok(BTreeSet::new());
+    }
+    let mut query = connection
+        .prepare(&format!("SELECT node FROM {DISABLED} WHERE script = ?1"))
+        .map_err(sql)?;
+    let names = query
+        .query_map([location.script.as_str()], |row| row.get(0))
+        .map_err(sql)?;
+    names.collect::<Result<_, _>>().map_err(sql)
+}
+
+/// Saves which nodes of the script of `location` are switched off.
+pub fn save_disabled(location: &Location, names: &BTreeSet<String>) -> Result<(), String> {
+    let sql = |e: rusqlite::Error| e.to_string();
+    let mut results = SqliteResults::open(&location.path)?;
+    let transaction = results.connection.transaction().map_err(sql)?;
+    transaction
+        .execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS {DISABLED} (script TEXT NOT NULL, \
+             node TEXT NOT NULL, PRIMARY KEY (script, node))"
+        ))
+        .map_err(sql)?;
+    transaction
+        .execute(
+            &format!("DELETE FROM {DISABLED} WHERE script = ?1"),
+            [location.script.as_str()],
+        )
+        .map_err(sql)?;
+    for name in names {
+        transaction
+            .execute(
+                &format!("INSERT INTO {DISABLED} (script, node) VALUES (?1, ?2)"),
+                rusqlite::params![location.script, name],
+            )
+            .map_err(sql)?;
+    }
+    transaction.commit().map_err(sql)
 }
 
 #[cfg(test)]

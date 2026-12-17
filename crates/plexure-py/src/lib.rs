@@ -2649,6 +2649,7 @@ struct NodeDecorator {
     worker: Option<String>,
     confirm: bool,
     lazy: bool,
+    disable: bool,
     storage: Storage,
 }
 
@@ -3391,6 +3392,7 @@ fn register(
     node.worker = settings.worker.clone();
     node.confirm = settings.confirm;
     node.lazy = settings.lazy;
+    node.disabled = settings.disable;
     node.storage = storage.clone();
     node.stored_as = stored_as;
     node.image = spec.cloned();
@@ -3640,7 +3642,7 @@ fn stable_repr(value: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
 /// result (or the `cache_size` last used) is kept in memory, and with `persist` every
 /// result is kept in a database, for which the `version` is needed.
 #[pyfunction]
-#[pyo3(signature = (*, browser=false, cache=false, cache_size=None, persist=None, version=None, confirm=false, lazy=false, worker=None))]
+#[pyo3(signature = (*, browser=false, cache=false, cache_size=None, persist=None, version=None, confirm=false, lazy=false, worker=None, disable=false))]
 #[allow(clippy::too_many_arguments)]
 fn node(
     browser: bool,
@@ -3651,6 +3653,7 @@ fn node(
     confirm: bool,
     lazy: bool,
     worker: Option<String>,
+    disable: bool,
 ) -> PyResult<NodeDecorator> {
     if let Some(name) = &worker {
         if name.trim().is_empty() {
@@ -3693,6 +3696,7 @@ fn node(
         worker,
         confirm,
         lazy,
+        disable,
         storage,
     })
 }

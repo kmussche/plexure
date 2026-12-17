@@ -91,6 +91,7 @@ def node(
     confirm: bool = False,
     lazy: bool = False,
     worker: str | None = None,
+    disable: bool = False,
 ) -> _NodeDecorator:
     """Turn a function into a node of the global compute graph.
 
@@ -123,6 +124,10 @@ def node(
 
     With ``lazy=True`` it is only computed once its result is in view in a tab, or
     a node which is computed needs it.
+
+    With ``disable=True`` it is not computed, and neither is what takes its
+    result; this cannot be undone in the UI or on the command line, where a node
+    without it can be disabled and enabled.
     """
 
 class _Query:

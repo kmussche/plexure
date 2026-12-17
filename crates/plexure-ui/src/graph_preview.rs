@@ -103,6 +103,8 @@ pub(crate) struct Drawn {
     content: Content,
     /// It is the previous one, the node being computed again.
     updating: bool,
+    /// The node is disabled.
+    disabled: bool,
 }
 
 impl Previews {
@@ -356,13 +358,15 @@ impl PlexureApp {
                     }
                 },
             };
+            let disabled = self.is_disabled(id, context);
             drawn.push(Drawn {
+                disabled,
                 node: id,
                 at: Pos2::ZERO,
                 drawn_size: Vec2::ZERO,
                 name: name.clone(),
                 content,
-                updating,
+                updating: updating && !disabled,
             });
             true
         });
@@ -458,6 +462,9 @@ pub(crate) fn draw(ui: &mut Ui, layout: &Layout, drawn: &[Drawn]) -> Outcome {
                 egui::Frame::popup(ui.style())
                     .show(ui, |ui| {
                         ui.set_max_width(WIDTH - 20.0);
+                        if preview.disabled {
+                            ui.multiply_opacity(crate::disabled::DISABLED_OPACITY);
+                        }
                         ui.horizontal(|ui| {
                             let name = egui::RichText::new(&preview.name).strong();
                             ui.add(egui::Label::new(name).selectable(false));

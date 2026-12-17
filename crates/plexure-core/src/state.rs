@@ -198,6 +198,10 @@ pub struct Snapshot {
     /// The directory files can be chosen from; `None` if there is no choosing.
     #[serde(default)]
     pub root: Option<String>,
+    /// The names of the nodes the user switched off (see
+    /// [`crate::UiAction::SetDisabled`]).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub disabled_nodes: std::collections::BTreeSet<String>,
     /// Whether the UI may make another directory the root.
     #[serde(default)]
     pub can_change_root: bool,

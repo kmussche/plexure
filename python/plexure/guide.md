@@ -1622,6 +1622,34 @@ Closing a tab does not stop a run underway. Results found in the cache or databa
 shown without any of this. `query()` does not need a node, and a node returning a
 `Parameter` cannot be lazy.
 
+### Disabling: @node(disable=True)
+
+A node which is disabled is not computed, and neither is what takes its result.
+
+```python
+from plexure import bind, node
+
+@node()
+def measured() -> int:
+    return 3
+
+@node(disable=True)
+@bind(value=measured)
+def upload(value: int) -> str:
+    return f"uploaded {value}"
+```
+
+`disable=True` cannot be undone outside the code. Without it, any node can be disabled and
+enabled: "Disable" in its menu (graph or outputs), or `plexure disable NODE` and
+`plexure enable NODE`. That is kept with the file, across reloads and restarts, and holds
+for every scope.
+
+Disabled spreads downstream, but only along what is in use: a `conditional` which takes
+another branch is not affected, nor is a node which only has an overlay or metadata from
+the disabled one, or queries its history. Tabs keep what they showed, faded. A parameter
+which only disabled nodes take is grayed. A node which still lacks the value of a parameter
+is faded in the same way. Jobs which need a disabled node fail and say which.
+
 ### Showing values while debugging
 
 ```python

@@ -110,6 +110,7 @@ fn state(graph: &Graph, state: &NodeState) -> String {
         NodeState::Cancelled { node } => format!("cancelled at `{}`", name(node)),
         NodeState::Blocked { node, .. } => format!("`{}` waits to be confirmed", name(node)),
         NodeState::Idle => "not needed".into(),
+        NodeState::Disabled { node } => format!("`{}` is disabled", name(node)),
     }
 }
 

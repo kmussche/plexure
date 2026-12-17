@@ -51,6 +51,15 @@ pub(crate) fn output_text_in(app: &PlexureApp, id: NodeId, context: Option<Conte
     match state {
         Some(NodeState::Pending | NodeState::Running { .. }) => "computing…".into(),
         Some(NodeState::Idle) => "not computed".into(),
+        Some(NodeState::Disabled { node: by }) => {
+            let by_node = graph.node(*by);
+            let name = by_node.map_or("?", |n| &n.name);
+            match (*by == id, by_node.is_some_and(|n| n.disabled)) {
+                (true, true) => "disabled in the code".into(),
+                (true, false) => "disabled".into(),
+                (false, _) => format!("upstream disabled: {name}"),
+            }
+        }
         Some(NodeState::Blocked { node, .. }) if *node == id => "needs confirmation".into(),
         Some(NodeState::Blocked { node, .. }) => format!(
             "waiting for confirmation of {}",
@@ -420,7 +429,8 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                 });
                 let relation = highlight.params.get(&key).copied();
                 // What only branches which are not chosen use is grayed.
-                let in_use = app.snapshot.graph.parameter_in_use(key);
+                let in_use = app.snapshot.graph.parameter_in_use(key)
+                    && !app.only_disabled_take(key, app.panel_context());
                 ui.set_opacity(if in_use { 1.0 } else { 0.45 });
                 // Not used as the node defining it returned None: nothing to enter.
                 let unused_by = app
@@ -1130,13 +1140,23 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
         let named = columns(row.left(), row.left() + name_width);
         let text = columns(named.right() + gap, left - gap);
         let doc = node.doc.clone();
+        let faded = app.faded(id, app.panel_context()).is_some();
+        let fade = |ui: &mut Ui| {
+            if faded {
+                ui.multiply_opacity(crate::disabled::DISABLED_OPACITY);
+            }
+        };
         cell(ui, (id.0, "name"), named, |ui| {
+            fade(ui);
             let named = name(app, ui, &label, relation, !supported, Selection::Node(id));
             if let Some(doc) = &doc {
                 help::tooltip(app, &named, &label, None, doc);
             }
         });
-        cell(ui, (id.0, "value"), text, |ui| literal(app, ui, id));
+        cell(ui, (id.0, "value"), text, |ui| {
+            fade(ui);
+            literal(app, ui, id);
+        });
         for (item, rect) in slots {
             cell(ui, (id.0, "item", item), rect, |ui| {
                 row_item(app, ui, id, item, text.width());
@@ -1306,6 +1326,7 @@ fn details(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
         stored_button(app, ui, id, false);
     }
     job_button(app, ui, id);
+    disable_button(app, ui, id);
     if !has(RowItem::Debug) {
         ui.separator();
         debug_button(app, ui, id, false);
@@ -1380,7 +1401,12 @@ fn recompute_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool
     // Without values, or for what is computed elsewhere, there is nothing to do.
     let computable = !matches!(
         shown_state(app, id),
-        None | Some(NodeState::Waiting | NodeState::Browser | NodeState::Idle)
+        None | Some(
+            NodeState::Waiting
+                | NodeState::Browser
+                | NodeState::Idle
+                | NodeState::Disabled { .. }
+        )
     );
     let clicked = menu_entry(
         ui,
@@ -1441,6 +1467,26 @@ fn job_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     );
     if clicked {
         crate::jobs_view::job_node(app, &name);
+    }
+}
+
+/// "Disable" or "Enable", see [`crate::disabled`].
+fn disable_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+    let Some(node) = app.snapshot.graph.node(id) else {
+        return;
+    };
+    let name = node.name.clone();
+    let switch = app.switch_of(id);
+    let label = format!("{} {name}", switch.text().to_lowercase());
+    let clicked = menu_entry(
+        ui,
+        switch.enabled,
+        egui::Button::new(format!("{} {}", icons::DISABLE, switch.text())),
+        &label,
+        switch.hint(),
+    );
+    if clicked {
+        app.switch_node(ui.ctx(), id);
     }
 }
 

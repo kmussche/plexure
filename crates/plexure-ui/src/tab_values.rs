@@ -984,6 +984,23 @@ pub(crate) fn bar(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
     }
 }
 
+impl PlexureApp {
+    /// Whether `tab` shows a result of a node which is disabled.
+    pub(crate) fn shows_disabled(&self, tab: &Tab) -> bool {
+        let name = match tab {
+            Tab::Table(target) if !target.stored => &target.node,
+            Tab::Image(target) => &target.node,
+            Tab::Value(key) => &key.0,
+            _ => return false,
+        };
+        let name = crate::value_view::split_key(name).0;
+        let context = self.fixed(tab).and_then(|f| f.context());
+        let mut nodes = self.snapshot.graph.nodes().iter();
+        let node = nodes.find(|n| n.name == name);
+        node.is_some_and(|n| self.is_disabled(n.id, context))
+    }
+}
+
 /// What acts on the node shown in a tab, as context `shown` has it: Recompute,
 /// and Confirm or Resume where it waits for them, done in context `context` (see
 /// [`PlexureApp::acting_context`]).
@@ -1022,7 +1039,12 @@ fn actions(
     }
     let computable = !matches!(
         state,
-        None | Some(NodeState::Waiting | NodeState::Browser | NodeState::Idle)
+        None | Some(
+            NodeState::Waiting
+                | NodeState::Browser
+                | NodeState::Idle
+                | NodeState::Disabled { .. }
+        )
     );
     let enabled = computable && app.connected();
     let button = ui.add_enabled(enabled, egui::Button::new(icons::RECOMPUTE).small());
@@ -1076,6 +1098,9 @@ impl PlexureApp {
                     cached_idle: cached.is_some_and(|set| set.contains(&node.id)),
                     previewing: self.previews.is_open(&node.name),
                     stored: self.snapshot.storing.tables.contains_key(&node.id),
+                    faded: self.faded(node.id, context),
+                    disabled: self.is_disabled(node.id, context),
+                    switch: Some(self.switch_of(node.id)),
                 }
             })
             .collect()

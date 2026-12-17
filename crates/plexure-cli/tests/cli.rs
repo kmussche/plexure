@@ -4471,3 +4471,38 @@ fn named_workers_exchange_results_and_crash_on_their_own() {
     wait_until(&session, |s| finished(s, "report") && finished(s, "beside"));
     assert_ne!(of_process(&session, "report").1, main);
 }
+
+#[test]
+fn disabled_nodes_stay_so_across_sessions() {
+    use plexure_core::command::NodeCommand;
+    let path = script(
+        "from plexure import node, bind\n\
+         @node()\n\
+         def first() -> int:\n    return 1\n\
+         @node()\n@bind(x=first)\n\
+         def second(x: int) -> int:\n    return x\n\
+         @node(disable=True)\n\
+         def never() -> int:\n    raise RuntimeError\n",
+    );
+    let disabled = |name: &'static str, is: bool| {
+        move |s: &Snapshot| {
+            !s.graph.nodes().is_empty()
+                && matches!(node(s, name), NodeState::Disabled { .. }) == is
+                && s.running.is_empty()
+        }
+    };
+    let first = session(&path);
+    wait_until(&first, |s| finished(s, "second"));
+    assert!(matches!(node(&first.snapshot(), "never"), NodeState::Disabled { .. }));
+    first.act(NodeCommand::Disable, "first").unwrap();
+    wait_until(&first, disabled("second", true));
+    assert!(first.act(NodeCommand::Enable, "never").is_err());
+    assert!(first.act(NodeCommand::Disable, "nothing").is_err());
+    drop(first);
+
+    let again = session(&path);
+    let snapshot = wait_until(&again, disabled("second", true));
+    assert_eq!(snapshot.disabled_nodes, ["first".to_owned()].into());
+    again.act(NodeCommand::Enable, "first").unwrap();
+    wait_until(&again, |s| finished(s, "second"));
+}

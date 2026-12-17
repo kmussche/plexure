@@ -90,6 +90,14 @@ pub enum UiAction {
         #[serde(default, skip_serializing_if = "is_root")]
         context: ContextId,
     },
+    /// Switches the node called `node` off or on again, for the whole file:
+    /// while it is off, it and what takes from it are not computed
+    /// ([`crate::NodeState::Disabled`]). The session keeps it. A node switched
+    /// off in the code cannot be switched on.
+    SetDisabled {
+        node: String,
+        disabled: bool,
+    },
     /// Removes everything stored of a node and what depends on it.
     ClearResults {
         node: NodeId,

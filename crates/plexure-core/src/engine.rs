@@ -27,6 +27,7 @@ mod annotating;
 mod chosen;
 mod contexts;
 mod demand;
+mod disabled;
 mod instances;
 mod memory;
 mod params;
@@ -138,6 +139,12 @@ pub enum NodeState {
     },
     /// A lazy node which nothing shows or needs.
     Idle,
+    /// Not computed, as `node` is switched off, which is this one or
+    /// (directly or indirectly) upstream of it (see
+    /// [`Engine::set_disabled_nodes`]).
+    Disabled {
+        node: NodeId,
+    },
 }
 
 /// Where a result came from.
@@ -189,6 +196,7 @@ enum Wait {
     Failed(NodeId),
     Cancelled(NodeId),
     Blocked(NodeId, RunId),
+    Disabled(NodeId),
 }
 
 /// What a conditional binding (or one to a parameter which may be unused) is
@@ -240,6 +248,9 @@ pub struct Engine {
     /// What is ready to run but for a place, see [`Self::set_max_runs`].
     queue: Queue,
     demand: Demand,
+    /// The names of the nodes the user switched off (see
+    /// [`Self::set_disabled_nodes`]).
+    disabled_names: BTreeSet<String>,
     /// The instance whose call was just confirmed.
     confirmed: Option<Instance>,
     requests: Vec<Request>,
@@ -939,7 +950,7 @@ impl Engine {
     /// but the lazy ones which nothing shows and no node to be computed needs,
     /// in the others what they show and what that needs. `order` is a
     /// topological one.
-    fn needed(&self, context: ContextId, order: &[NodeId]) -> Vec<bool> {
+    fn needed(&self, context: ContextId, order: &[NodeId], off: &[Option<NodeId>]) -> Vec<bool> {
         let graph = self.chosen.graph(context);
         let mut needed = vec![false; self.instances.len()];
         let demanded = |id: NodeId| self.demand.is_demanded(context, &graph.nodes()[id.0].name);
@@ -958,7 +969,7 @@ impl Engine {
                 || graph.outgoing(Vertex::Node(id)).any(|edge| {
                     edge.nodes().is_some_and(|(_, to)| match edge.kind {
                         EdgeKind::Data | EdgeKind::Decision => {
-                            needed[to.0] && !self.settled(context, to)
+                            needed[to.0] && off[to.0].is_none() && !self.settled(context, to)
                         }
                         // What it takes is computed in a hidden context.
                         EdgeKind::Override => false,
@@ -988,6 +999,7 @@ impl Engine {
         match *self.instances.state_in(context, node) {
             NodeState::Done { .. } | NodeState::Running { .. } | NodeState::Failed { .. } => true,
             NodeState::Cancelled { node: cancelled } if cancelled == node => true,
+            NodeState::Disabled { .. } => true,
             _ => (0..graph.nodes()[node.0].inputs.len()).any(|i| {
                 graph.input_parameter(node, i).is_some_and(|key| {
                     graph.parameter_kind(key).is_some()
@@ -2418,10 +2430,16 @@ impl Engine {
     /// of overrides of a node it needs or has computed, which shows the
     /// sources of those of them still to be computed. Drops those no node
     /// takes from any more. Returns the hidden contexts below `context`.
-    fn overriding(&mut self, context: ContextId, graph: &Graph, needed: &[bool]) -> Vec<ContextId> {
+    fn overriding(
+        &mut self,
+        context: ContextId,
+        graph: &Graph,
+        needed: &[bool],
+        off: &[Option<NodeId>],
+    ) -> Vec<ContextId> {
         let mut kept: BTreeMap<Overrides, BTreeSet<String>> = BTreeMap::new();
         for node in graph.nodes() {
-            if !self.owns_in(context, node.id) {
+            if !self.owns_in(context, node.id) || off[node.id.0].is_some() {
                 continue;
             }
             let has = matches!(
@@ -3209,6 +3227,8 @@ impl Engine {
         let graph = self.chosen.graph(context).clone();
         let order = graph.topological_order();
         let foreground = !self.contexts.is_background(context);
+        let off = self.switched_off(context);
+        self.drop_switched_off(context, &off);
         // What is stored needs nothing upstream, which decides what lazy nodes
         // are needed (in a context other than the main one, all are).
         let lookup = match self.computes_all(context) {
@@ -3217,7 +3237,11 @@ impl Engine {
         };
         if let Some(lookup) = lookup {
             for &id in order {
-                if !lookup[id.0] || !self.owns_in(context, id) || self.is_settled(context, id) {
+                if !lookup[id.0]
+                    || off[id.0].is_some()
+                    || !self.owns_in(context, id)
+                    || self.is_settled(context, id)
+                {
                     continue;
                 }
                 if let Some(key) = self.resolve(context, id)
@@ -3229,16 +3253,20 @@ impl Engine {
                 self.apply(context, id);
             }
         }
-        let needed = self.needed(context, order);
+        let needed = self.needed(context, order, &off);
         // What inputs overriding parameters take is computed first.
-        for hidden in self.overriding(context, &graph, &needed) {
+        for hidden in self.overriding(context, &graph, &needed, &off) {
             self.schedule_in(hidden, given);
         }
         for &id in order {
             if !self.owns_in(context, id) {
                 if self.place == Place::Server {
                     self.resolve(context, id);
-                    self.instances.set_in(context, id, NodeState::Browser);
+                    let state = match off[id.0] {
+                        Some(node) => NodeState::Disabled { node },
+                        None => NodeState::Browser,
+                    };
+                    self.instances.set_in(context, id, state);
                 }
                 continue;
             }
@@ -3246,7 +3274,10 @@ impl Engine {
                 let key = self.resolve(context, id);
                 // Another context may have it already.
                 if !self.is_settled(context, id) {
-                    let state = self.next_state(context, id, needed[id.0], key);
+                    let state = match off[id.0] {
+                        Some(node) => NodeState::Disabled { node },
+                        None => self.next_state(context, id, needed[id.0], key),
+                    };
                     self.give(context, id, state, given);
                 }
                 // A kept result of a node defining a parameter.
@@ -3661,6 +3692,7 @@ impl Engine {
             NodeState::UpstreamFailed { node } => Err(Wait::Failed(*node)),
             NodeState::Cancelled { node } => Err(Wait::Cancelled(*node)),
             NodeState::Blocked { node, run } => Err(Wait::Blocked(*node, *run)),
+            NodeState::Disabled { node } => Err(Wait::Disabled(*node)),
             // A server node cannot be bound to a browser node.
             NodeState::Browser => Err(Wait::Waiting),
         }
@@ -3684,6 +3716,7 @@ impl Engine {
                 NodeState::UpstreamFailed { node } => Wait::Failed(*node),
                 NodeState::Cancelled { node } => Wait::Cancelled(*node),
                 NodeState::Blocked { node, run } => Wait::Blocked(*node, *run),
+                NodeState::Disabled { node } => Wait::Disabled(*node),
                 _ => Wait::Waiting,
             });
             return Err(waits);
@@ -3876,6 +3909,7 @@ impl Engine {
         let mut failed = None;
         let mut cancelled = None;
         let mut blocked = None;
+        let mut disabled = None;
         let mut unavailable = None;
         macro_rules! hold {
             ($wait:expr) => {
@@ -3885,6 +3919,7 @@ impl Engine {
                     Wait::Failed(node) => failed = Some(node),
                     Wait::Cancelled(node) => cancelled = Some(node),
                     Wait::Blocked(node, run) => blocked = Some((node, run)),
+                    Wait::Disabled(node) => disabled = Some(node),
                 }
             };
         }
@@ -4096,7 +4131,9 @@ impl Engine {
             }
         }
         // A missing value comes first: filling it in is up to the user.
-        if waiting {
+        if let Some(node) = disabled {
+            NodeState::Disabled { node }
+        } else if waiting {
             NodeState::Waiting
         } else if let Some(node) = failed {
             NodeState::UpstreamFailed { node }

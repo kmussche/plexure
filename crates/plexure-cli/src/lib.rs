@@ -308,6 +308,18 @@ pub enum Command {
         #[command(flatten)]
         act: Act,
     },
+    /// Switch a node off: it and what takes from it are not computed, until
+    /// `enable`, also after a restart.
+    Disable {
+        #[command(flatten)]
+        act: Act,
+    },
+    /// Switch a node which was disabled on again. One disabled in the code
+    /// (`@node(disable=True)`) cannot be.
+    Enable {
+        #[command(flatten)]
+        act: Act,
+    },
     /// Print the stored results of a `persist` node.
     History {
         node: String,

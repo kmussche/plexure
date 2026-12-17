@@ -9568,3 +9568,40 @@ fn the_selection_with_its_primary_and_the_lock_are_as_they_were_after_a_restart(
     let harness = started(&mock, &memory);
     assert_eq!(selected_boxes(&harness), [Selection::Node(NodeId(0))]);
 }
+
+#[test]
+fn a_node_is_disabled_and_enabled_from_its_menu() {
+    let mock = Mock::new(sample());
+    let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
+    let mut harness = harness(app);
+    harness.run();
+    open_details(&mut harness, "compute");
+    harness.get_by_label("disable compute").click();
+    steps(&mut harness);
+    assert_eq!(mock.calls(), ["disable compute"]);
+    let app = harness.state();
+    assert!(app.is_disabled(NodeId(0), None));
+    assert!(app.node_marks()[0].faded.is_some());
+    assert_eq!(crate::live_view::output_text(app, NodeId(0)), "disabled");
+    open_details(&mut harness, "compute");
+    harness.get_by_label("enable compute").click();
+    steps(&mut harness);
+    assert_eq!(mock.calls(), ["disable compute", "enable compute"]);
+    assert!(!harness.state().is_disabled(NodeId(0), None));
+}
+
+#[test]
+fn a_node_disabled_in_the_code_cannot_be_enabled() {
+    let mut graph = sample().to_builder();
+    graph.nodes[0].disabled = true;
+    let mock = Mock::new(graph.build().unwrap());
+    let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
+    let mut harness = harness(app);
+    harness.run();
+    let switch = harness.state().switch_of(NodeId(0));
+    assert!(!switch.disable && !switch.enabled);
+    assert_eq!(
+        crate::live_view::output_text(harness.state(), NodeId(0)),
+        "disabled in the code"
+    );
+}

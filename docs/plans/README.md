@@ -39,7 +39,7 @@ While a set is underway, this file has its table (here its one example row):
 | 08 | [Unset only until there is a value](08-scopes-always-say-a-value.md) | M | – | done |
 | 09 | [Tabs follow the scope or are pinned](09-tabs-follow-the-scope.md) | L | 08 | done |
 | 10 | ["Pin values" makes a scope](10-pinned-values-are-scopes.md) | L | 09 | done |
-| 11 | [Nodes can be disabled](11-disable-nodes.md) | L | 08 | ready |
+| 11 | [Nodes can be disabled](11-disable-nodes.md) | L | 08 | done |
 | 12 | [Libraries of nodes](12-node-libraries.md) | L | 11 | ready |
 | 13 | [A journal of notes on results](13-journal.md) | L | 10 | ready |
 

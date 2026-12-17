@@ -1826,3 +1826,19 @@ def test_metadata_is_kept_by_a_node_returning_a_parameter():
         plexure.metadata(keys=[plain])  # pyright: ignore[reportArgumentType]
     with pytest.raises(ValueError, match="more than once"):
         plexure.metadata(keys=[sample, sample])
+
+
+def test_a_node_can_be_disabled_in_the_code():
+    plexure.clear_graph()
+
+    @plexure.node(disable=True)
+    def off() -> int:
+        return 1
+
+    @plexure.node()
+    def on() -> int:
+        return 2
+
+    nodes = plexure.graph()["nodes"]
+    assert [n.get("disabled", False) for n in nodes] == [True, False]
+    plexure.clear_graph()

@@ -1043,6 +1043,9 @@ fn settled(engine: &Engine, context: ContextId, targets: &[NodeId]) -> Option<Re
             NodeState::Waiting => format!("{}: a value is missing", name(target)),
             NodeState::Browser => format!("{}: computed by browsers", name(target)),
             NodeState::Idle => format!("{}: not computed", name(target)),
+            NodeState::Disabled { node } => {
+                format!("{}: `{}` is disabled", name(target), name(*node))
+            }
         };
         if outcome.is_ok() {
             outcome = Err(why);
@@ -1075,6 +1078,9 @@ pub struct Jobs {
     /// As of the last look: when they change, results were recomputed or
     /// cleared, and automatic jobs go over their combinations again.
     flushes: Flushes,
+    /// The nodes switched off at the last look: automatic jobs which need one
+    /// switched off or on again go over their combinations again.
+    disabled: BTreeSet<String>,
     /// What the runs of each context were for, as the runs tab says it, of the
     /// latest contexts.
     labels: BTreeMap<ContextId, String>,
@@ -1414,6 +1420,22 @@ impl Jobs {
                     continue;
                 };
                 if !needed(&wide, &resolved.targets).is_disjoint(&changed) {
+                    running.restart();
+                }
+            }
+        }
+        if engine.disabled_nodes() != &self.disabled {
+            let wide = engine.graph().all_branches();
+            let changed: BTreeSet<NodeId> = (engine.disabled_nodes())
+                .symmetric_difference(&self.disabled)
+                .filter_map(|name| wide.nodes().iter().find(|n| &n.name == name))
+                .map(|n| n.id)
+                .collect();
+            self.disabled = engine.disabled_nodes().clone();
+            for running in self.list.iter_mut().filter(|r| r.job.automatic) {
+                if let Ok(resolved) = &running.resolved
+                    && !needed(&wide, &resolved.targets).is_disjoint(&changed)
+                {
                     running.restart();
                 }
             }

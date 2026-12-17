@@ -1247,3 +1247,19 @@ fn code_jobs_travel_in_the_protocol() {
     let back: Vec<CodeJob> = serde_json::from_str(&json).unwrap();
     assert_eq!(back, [sweep]);
 }
+
+#[test]
+fn a_job_which_needs_a_disabled_node_does_not_run_and_says_why() {
+    let mut engine = engine();
+    engine.set_disabled_nodes(["load".to_owned()].into());
+    let mut jobs = Jobs::default();
+    settle(&mut engine, &mut jobs);
+    let id = jobs
+        .start(&engine, job(&["fit"], &["load"], Vec::new()))
+        .unwrap();
+    jobs.advance(&mut engine, true);
+    assert!(runs(&mut engine).is_empty());
+    let status = jobs.statuses().into_iter().find(|s| s.job.id == id).unwrap();
+    let why = format!("{:?}", status);
+    assert!(why.contains("`load` is disabled"), "{why}");
+}

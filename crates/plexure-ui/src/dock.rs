@@ -580,6 +580,10 @@ impl Viewer<'_> {
         let app = &mut *self.app;
         // Its pin and what acts on its node.
         tab_values::bar(app, ui, tab);
+        // What a disabled node showed stays, faded.
+        if app.shows_disabled(tab) {
+            ui.multiply_opacity(crate::disabled::DISABLED_OPACITY);
+        }
         match tab {
             Tab::Graph => app.show_graph_tab(ui),
             Tab::Files => file_view::show(app, ui),
