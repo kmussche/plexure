@@ -476,6 +476,10 @@ struct State {
     retiring: Vec<Computed>,
     /// Fingerprint of the script as of the latest load that was started.
     loaded: Fingerprint,
+    /// Whether that load replaced one whose files had changed, which watching
+    /// does only once in a row: else saving again and again could keep the
+    /// file from ever being loaded.
+    replaced_load: bool,
     /// See [`Snapshot::changed`].
     changed: bool,
     error: Option<String>,
@@ -1931,12 +1935,24 @@ impl Session {
         Search { query, found }
     }
 
-    /// Reloads if the script changed since the last load.
+    /// Reloads if the script changed since the last load. A load which is in
+    /// progress for what the files no longer say is ended, unless it replaced
+    /// one itself.
     pub fn reload_if_changed(&self) {
         let mut state = self.lock();
-        if state.source.fingerprint(&state.watched()) != state.loaded {
-            self.start_loading(&mut state);
+        if state.source.fingerprint(&state.watched()) == state.loaded {
+            return;
         }
+        let replaces = state.loading.is_some();
+        if replaces {
+            if state.replaced_load {
+                return;
+            }
+            // Kills it.
+            state.loading = None;
+        }
+        self.start_loading(&mut state);
+        state.replaced_load = replaces;
     }
 
     /// Notes in [`Snapshot::changed`] whether the script changed since the last
@@ -3034,6 +3050,7 @@ impl Session {
         // Taken before loading, so changes made while loading trigger another load.
         state.loaded = state.source.fingerprint(&state.watched());
         state.changed = false;
+        state.replaced_load = false;
         state.next_worker += 1;
         // Without a file there is nothing to import: the graph stays empty.
         if let Some(command) = state.source.command() {

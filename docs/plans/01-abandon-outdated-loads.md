@@ -18,3 +18,6 @@ Session tests: a script whose import waits, changed during the load.
 
 ## Docs
 Specification, "Reloading".
+
+## Done
+As planned.

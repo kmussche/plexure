@@ -1473,7 +1473,10 @@ button, "Session settings", which opens (or closes) a small window with:
     differs from what was last loaded (also if loading that failed, until it changes
     again), and the user decides when to reload;
   - "Reload automatically" ("watching"): the file is reloaded whenever it changes, and
-    the "⟳ Reload" button is disabled.
+    the "⟳ Reload" button is disabled. A change while the file is still being imported
+    ends that import and starts over, so that what is out of date is neither waited for
+    nor computed. The import which replaced one is not ended in turn (it is followed by
+    another), so that saving again and again cannot keep the file from being loaded.
   - "The file" is the script and the project's modules it imported: the `.py` files of
     modules in `sys.modules` below the script's directory, not in hidden directories,
     `site-packages` or `dist-packages`, not Plexure (the same rule as for the sources

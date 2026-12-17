@@ -632,6 +632,41 @@ fn reload_keeps_values_and_recomputes() {
 }
 
 #[test]
+fn a_load_of_what_was_changed_since_is_replaced_once() {
+    let nodes = |name: &str, import_secs: u32| {
+        format!(
+            "import pathlib, time\nimport plexure\n\npathlib.Path(__file__).with_name('{name}').touch()\n\
+             time.sleep({import_secs})\n\n@plexure.node()\ndef {name}() -> int:\n    return 1\n"
+        )
+    };
+    let path = script(&nodes("first", 0));
+    let session = session(&path);
+    let importing = |name: &str| {
+        let marker = path.with_file_name(name);
+        let begin = Instant::now();
+        while !marker.exists() {
+            assert!(begin.elapsed() < Duration::from_secs(20), "{name}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    std::fs::write(&path, nodes("endless", 600)).unwrap();
+    session.reload_if_changed();
+    importing("endless");
+    std::fs::write(&path, nodes("replacement", 2)).unwrap();
+    session.reload_if_changed();
+    importing("replacement");
+    // Not ended in turn: it is loaded, and what came after it is then.
+    std::fs::write(&path, nodes("last", 0)).unwrap();
+    session.reload_if_changed();
+    session.wait_loaded();
+    assert_eq!(names(&session.snapshot()), ["replacement"]);
+    session.reload_if_changed();
+    session.wait_loaded();
+    assert_eq!(names(&session.snapshot()), ["last"]);
+}
+
+#[test]
 fn changes_of_imported_project_modules_are_noticed() {
     let path = script(
         "import helper\nimport plexure\n\n\n@plexure.node()\ndef double(x: float) -> float:\n    return helper.FACTOR * x\n",
