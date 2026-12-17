@@ -176,7 +176,7 @@ pub(crate) fn listed(name: &str, is_dir: bool) -> bool {
 }
 
 /// The directories and Python files in `dir` (below `root`): directories first,
-/// both ordered by name. Hidden ones are left out.
+/// both ordered by name. Hidden ones are left out, and libraries of nodes.
 pub fn list(root: &Path, dir: &str) -> Result<Vec<Entry>, String> {
     let path = resolve(root, dir)?;
     let read = std::fs::read_dir(&path).map_err(|e| format!("cannot list `{dir}`: {e}"))?;
@@ -187,7 +187,12 @@ pub fn list(root: &Path, dir: &str) -> Result<Vec<Entry>, String> {
             let name = entry.file_name().into_string().ok()?;
             // Follows symbolic links.
             let is_dir = entry.path().is_dir();
-            listed(&name, is_dir).then_some(Entry { name, is_dir })
+            // A library of nodes is not shown by itself.
+            let library = || {
+                let source = crate::search::read_source(&entry.path());
+                source.is_some_and(|s| crate::search::is_library(&s))
+            };
+            (listed(&name, is_dir) && (is_dir || !library())).then_some(Entry { name, is_dir })
         })
         .collect();
     entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase(), e.name.clone()));

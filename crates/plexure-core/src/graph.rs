@@ -78,6 +78,9 @@ pub enum Binding {
     Conditional(Conditional),
     /// Not bound: an implicit parameter owned by this input alone.
     Implicit,
+    /// To be connected (`plexure.Input()`) and not: it is no parameter, and
+    /// the node is disabled.
+    Unconnected,
 }
 
 /// What feeds an input of a node when it is bound conditionally
@@ -515,6 +518,14 @@ impl Node {
             || is_supported_output(&self.returns)
     }
 
+    /// The name of its first input which is to be connected and is not
+    /// ([`Binding::Unconnected`]), which keeps it from being computed.
+    pub fn unconnected(&self) -> Option<&str> {
+        let mut inputs = self.inputs.iter();
+        let found = inputs.find(|i| i.binding == Binding::Unconnected);
+        found.map(|i| i.name.as_str())
+    }
+
     /// Whether it can be asked to stop: it has a [`Binding::Cancel`] or
     /// [`Binding::Run`] input.
     pub fn cancellable(&self) -> bool {
@@ -600,6 +611,8 @@ pub enum GraphError {
         node: String,
         input: String,
     },
+    /// Two nodes have the same name.
+    DuplicateName(String),
     UnknownNode(NodeId),
     /// A node that does not run in the browser is bound to one that does.
     BrowserInput {
@@ -649,6 +662,11 @@ impl fmt::Display for GraphError {
             Self::DuplicateInput { node, input } => {
                 write!(f, "node `{node}` has more than one input named `{input}`")
             }
+            Self::DuplicateName(name) => write!(
+                f,
+                "two nodes are called `{name}`: names are unique (a node of a library used \
+                 again takes `name=`)"
+            ),
             Self::UnknownNode(id) => write!(f, "reference to unknown node {}", id.0),
             Self::BrowserInput { node, from } => write!(
                 f,
@@ -963,7 +981,8 @@ impl Graph {
             | Binding::Progress
             | Binding::Cancel
             | Binding::Run
-            | Binding::Parameters => None,
+            | Binding::Parameters
+            | Binding::Unconnected => None,
             Binding::Parameter { parameter } => Some(ParamKey::Explicit { parameter }),
             Binding::Implicit => Some(ParamKey::Implicit { node, input }),
         }
@@ -2341,6 +2360,30 @@ mod tests {
     }
 
     #[test]
+    fn names_of_nodes_are_unique() {
+        let mut g = GraphBuilder::new();
+        g.add_node("load", None, vec![], "int").unwrap();
+        let again = Node::new("load", vec![], "int");
+        assert_eq!(
+            g.try_add(Vec::new(), Vec::new(), again),
+            Err(GraphError::DuplicateName("load".into()))
+        );
+        assert_eq!(g.nodes.len(), 1);
+        g.add_node("load", None, vec![], "int").unwrap();
+        assert!(g.build().is_err());
+    }
+
+    #[test]
+    fn an_input_to_be_connected_is_no_parameter() {
+        let mut g = GraphBuilder::new();
+        g.add_node("open", None, vec![input("data", Binding::Unconnected)], "int")
+            .unwrap();
+        let g = g.build().unwrap();
+        assert!(g.parameter_keys().is_empty());
+        assert_eq!(g.nodes()[0].unconnected(), Some("data"));
+    }
+
+    #[test]
     fn an_input_overrides_only_what_it_can() {
         let (g, [_, _, pick], [p, _, which]) = picking(None);
         let key = |parameter| ParamKey::Explicit { parameter };
@@ -2396,7 +2439,7 @@ mod tests {
         let _ = decide;
         let (g, p, gain, pick) = optional_parameter();
         let mut g = g.to_builder();
-        assert!(overriding(&mut g, pick, &[(key(gain), "1")]).is_ok());
+        assert!(overriding(&mut g.clone(), pick, &[(key(gain), "1")]).is_ok());
         assert!(overriding(&mut g, pick, &[(key(p), "2")]).is_ok());
     }
 }

@@ -882,6 +882,10 @@ pub(crate) fn draw(
                     };
                     (text, visuals.text_color())
                 }
+                Binding::Unconnected => (
+                    format!("{}  · not connected", input.name),
+                    visuals.weak_text_color(),
+                ),
                 Binding::Setter { .. } => {
                     (format!("{}  · setter", input.name), visuals.text_color())
                 }

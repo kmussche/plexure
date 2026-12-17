@@ -130,6 +130,7 @@ def spec(dims):
     def f() -> int:
         return 0
 
+    f.__name__ = f"f{len(graph()['nodes'])}"
     node()(image(dims=dims)(f))
     return graph()["nodes"][-1]["image"]
 

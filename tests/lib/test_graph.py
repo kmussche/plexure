@@ -866,6 +866,7 @@ def made(annotation, mode=True, decorate=None):
     def f():
         return None
     f.__annotations__ = {"return": annotation}
+    f.__name__ = f"f{len(plexure.graph()['nodes'])}"
     if decorate is not None:
         f = decorate(f)
     node(persist=mode, version="1")(f)
@@ -1193,10 +1194,14 @@ def test_select_applies_to_stored_results_of_db_nodes():
         return r
 
     assert plexure.graph()["nodes"][0]["select"] == [{"column": "rate", "parameter": 1}]
+
     # Its own parameters can only be restored, not mapped.
+    def again(r: float) -> float:
+        return r
+
     with pytest.raises(ValueError, match="upstream"):
         plexure.node(persist=True, version="1")(
-            plexure.bind(r=rate)(plexure.select(result=rate)(experiment.func))
+            plexure.bind(r=rate)(plexure.select(result=rate)(again))
         )
     with pytest.raises(TypeError, match="data frame"):
 

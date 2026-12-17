@@ -629,6 +629,9 @@ pub enum Status {
         node: String,
         /// In the code, so that it cannot be switched on.
         code: bool,
+        /// Not by a switch: an input of `node` is not connected.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unconnected: Option<String>,
     },
     /// Computed in browsers.
     Browser,
@@ -739,7 +742,7 @@ pub fn resolve_parameter(graph: &Graph, name: &str) -> Result<ParamKey, String> 
     if let [key] = labelled[..] {
         return Ok(key);
     }
-    let by_input = name.split_once('.').and_then(|(node, input)| {
+    let by_input = name.rsplit_once('.').and_then(|(node, input)| {
         let node = graph.nodes().iter().find(|n| n.name == node)?;
         let index = node.inputs.iter().position(|i| i.name == input)?;
         graph.input_parameter(node.id, index)
@@ -840,6 +843,7 @@ fn inputs(graph: &Graph, node: NodeId) -> String {
                     };
                     format!("{name}=one of {} by {by}{in_use}", labels.join("|"))
                 }
+                Binding::Unconnected => format!("{name} not connected"),
                 // Not something it is computed from.
                 Binding::Setter { .. }
                 | Binding::Progress
@@ -928,6 +932,9 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
         Some(NodeState::Disabled { node }) => Status::Disabled {
             node: name_of(*node),
             code: graph.node(*node).is_some_and(|n| n.disabled),
+            unconnected: (graph.node(*node))
+                .and_then(|n| n.unconnected())
+                .map(str::to_owned),
         },
         Some(NodeState::Browser) => Status::Browser,
         Some(NodeState::Waiting) | None => {
@@ -1092,8 +1099,17 @@ fn summary(status: &Status) -> String {
             format!("`{node}` has to be confirmed (`plexure confirm {node}`)")
         }
         Status::Idle => "idle (on demand: `plexure show` computes it)".into(),
-        Status::Disabled { node, code: true } => format!("disabled: the code disables `{node}`"),
-        Status::Disabled { node, code: false } => {
+        Status::Disabled {
+            node,
+            unconnected: Some(input),
+            ..
+        } => format!("disabled: input `{input}` of `{node}` is not connected"),
+        Status::Disabled {
+            node, code: true, ..
+        } => format!("disabled: the code disables `{node}`"),
+        Status::Disabled {
+            node, code: false, ..
+        } => {
             format!("disabled: `plexure enable {node}` switches it on")
         }
         Status::Browser => "computed in the browser, so not available here".into(),

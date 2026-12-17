@@ -77,10 +77,12 @@ impl PlexureApp {
         match self.state_in(id, context)? {
             NodeState::Disabled { node } => {
                 let by = graph.node(*node)?;
-                Some(match (*node == id, by.disabled) {
-                    (true, true) => "Disabled in the code".to_owned(),
-                    (true, false) => "Disabled".to_owned(),
-                    (false, _) => format!("Disabled as `{}` is", by.name),
+                Some(match (*node == id, by.unconnected()) {
+                    (true, Some(input)) => format!("`{input}` is not connected"),
+                    (true, None) if by.disabled => "Disabled in the code".to_owned(),
+                    (true, None) => "Disabled".to_owned(),
+                    (false, Some(_)) => format!("Disabled as `{}` is not connected", by.name),
+                    (false, None) => format!("Disabled as `{}` is", by.name),
                 })
             }
             NodeState::Waiting => Some("Disabled until every parameter has a value".to_owned()),

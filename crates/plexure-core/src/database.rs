@@ -549,28 +549,16 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             ));
         }
     };
-    if graph.nodes().iter().filter(|n| n.name == node.name).count() > 1 {
-        return Err(format!(
-            "another node of the file is also named `{}`",
-            node.name
-        ));
-    }
     let upstream: Vec<_> = graph
         .upstream_nodes(id)
         .into_iter()
         .filter_map(|n| graph.node(n))
         .collect();
-    if let Some(name) = repeated(upstream.iter().map(|n| n.name.as_str())) {
-        return Err(format!("two nodes upstream are named `{name}`"));
-    }
     let queried: Vec<_> = graph
         .history_set(id)
         .into_iter()
         .filter_map(|n| graph.node(n))
         .collect();
-    if let Some(name) = repeated(queried.iter().map(|n| n.name.as_str())) {
-        return Err(format!("two queried nodes are named `{name}`"));
-    }
     let params = graph.parameter_set(id);
     for &key in params {
         if let ParamKey::Explicit { parameter } = key
@@ -624,7 +612,8 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
                 | Binding::Progress
                 | Binding::Cancel
                 | Binding::Run
-                | Binding::Parameters => Json::Null,
+                | Binding::Parameters
+                | Binding::Unconnected => Json::Null,
             };
             // What the function gets which no column says.
             let fixed = graph
@@ -1387,15 +1376,6 @@ mod tests {
         has(
             why(&|g| g.parameters[0].name = Some("total.n".into())),
             "two parameters",
-        );
-        has(why(&|g| g.nodes[0].name = "total".into()), "another node");
-        has(
-            why(&|g| {
-                g.add_node("Load", None, vec![], "int").unwrap();
-                let again = input("again", "int", Binding::Node { node: NodeId(2) });
-                g.nodes[1].inputs.push(again);
-            }),
-            "two nodes upstream",
         );
         has(
             why(&|g| g.nodes[1].inputs[2].default.as_mut().unwrap().repr = None),

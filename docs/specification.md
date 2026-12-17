@@ -18,7 +18,7 @@ loaded and the **file browser** is open.
 
 The file browser is a panel with the tree of directories and Python files (`*.py`) below
 the root, shown and hidden with "File browser" in the "View" menu. Hidden files and
-directories and `__pycache__` are left out. Directories are listed when opened; "🔃 Refresh"
+directories, `__pycache__` and libraries of nodes (see "Libraries of nodes") are left out. Directories are listed when opened; "🔃 Refresh"
 lists them anew. Clicking a file loads it; the browser stays. The toolbar names the chosen
 file. Hovering a file, in the tree or a list, shows its module docstring if it has one (see
 "Documentation").
@@ -267,6 +267,8 @@ compute graphs:
    decorations can be combined
 3. Parameter and return type annotations are required
 4. The resulting graph must be acyclic
+5. Names of nodes are unique: the command line, stored results and saved places find nodes by
+   them. A second node of a name is refused (see "Libraries of nodes")
 
 In the above example the nodes are inserted into the *global* compute graph. Initially
 this is the only supported way.
@@ -683,6 +685,46 @@ An input can also be bound to all stored results of a node, with
 
 Nodes can also let the user set parameters by selecting in their results; see "Selecting from
 results".
+
+## Libraries of nodes
+A file which calls `plexure.library()` at its top level, before its first node, is a
+**library**. Its `@node()` functions are declarations: they are functions as usual, but not
+in the graph. A library is not opened by itself: the file browser leaves it out (it looks
+for a line `plexure.library()` which is not indented, without importing), and loading it
+fails saying so.
+
+`plexure.Input()`, as in `@bind(data=plexure.Input())`, is an input which is to be
+connected: it is no parameter.
+
+```python
+spectrum = signal_lib.spectrum.with_inputs(data=record)
+```
+
+- `node.with_inputs(name=None, **inputs)` adds a new node, computing the same function, with
+  `inputs` bound to anything `bind` takes (also `transform`, `override`, `conditional`...).
+  It does not change an existing node, so the graph stays acyclic by construction.
+- **What comes with it**: everything upstream of the node inside the library (nodes,
+  parameters, nodes it sets or draws on its images), and nothing else of the library. So a
+  node of a library is in the graph only if a `with_inputs` uses it or something which takes
+  it. Binding to a node of a library as it is, without `with_inputs`, is refused.
+- **Inputs by name**: a name given to `with_inputs` is the input of that name of the node
+  used, and every `plexure.Input()` of that name upstream of it. A name which is neither is
+  refused. (`name` itself cannot be connected this way.)
+- **Not connected**: a node with an input still unconnected is disabled (see "Disabled
+  nodes"), saying "not connected"; it is no error.
+- **Names**: the node is called `module.function`, the module being the library's, or what
+  `name=` says (no `=`, `/`, `\` or surrounding spaces). A second use has to say `name=`.
+- **Sharing**: uses share an upstream node as long as nothing it takes differs. A use which
+  needs its own gets a copy, `NAME.function`, and has to have `name=`. Using explicitly a
+  node which so far only came with another, with the same inputs, is that node.
+- **Within libraries**: nodes of one library are bound to each other as usual. A library may
+  use another with `with_inputs`, whose node its own may then be bound to; that is declared,
+  not added, until the library's node is used.
+- `with_inputs` also works on a node of the graph, to have it again with other inputs; only
+  that node is added.
+- A library beside the script is watched like the other modules of the project, and browser
+  nodes get its sources; an installed one is not watched, and its package's sources are sent
+  to browsers too.
 
 ## Named workers
 A file's nodes are computed by one Python process, its **main worker**, unless they name
@@ -1776,6 +1818,8 @@ it. Nodes are enabled unless said otherwise.
   A lazy node or a `confirm` one does not ask while disabled.
 - **Parameters** are not disabled by hand. One which only disabled nodes take is grayed,
   in the graph and in Parameters; it can still be edited.
+- **An input not connected** (`plexure.Input()`, see "Libraries of nodes") disables its node,
+  which says "not connected"; what takes from it says "upstream not connected: NODE".
 - **A parameter without a value** disables what needs it in the same way: those nodes and
   what takes from them are faded until it has one. They say "waiting for input".
 - **Shown**: the box in the graph is faded and marked 🚫 (its hover says why), the name and
@@ -2017,8 +2061,6 @@ of the output table (see "Output table") that stays and says why. The node is co
 - the return annotation is none of those under "Files" and not `float`, `int`, `bool` or
   `str`;
 - an explicit parameter upstream has no name, or another one upstream has the same name;
-- the node's name is that of another node of the file, or two nodes upstream, or two
-  queried nodes, have the same name;
 - a default that belongs in the fingerprint is not `None`, a `bool`, `int`, `float`,
   `str`, `bytes`, an enum member or a tuple of these (others may look different every time);
 - the table exists with other columns or another fingerprint ("its table in the database

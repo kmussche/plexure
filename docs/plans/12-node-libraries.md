@@ -47,3 +47,24 @@ pytest of the decorator and `with_inputs`, builder tests of names, a UI test.
 
 ## Docs
 Spec, guide, an example with a library.
+
+## Done
+As planned, with these details:
+
+- The builder is as it was but for refusing duplicate names: what a library is exists only in
+  the binding (`plexure-py/src/library.rs`), where a library's `@node()` is a declaration
+  and `with_inputs` registers it, and what it takes from, like decorated functions. So a
+  mistake in a library node shows when it is first used.
+- A name given to `with_inputs` is the input of that name of the node used, and every
+  `plexure.Input()` of that name upstream in the library: how a use connects what is further
+  up, and so comes to need a copy of its own.
+- A copy of an upstream node is called `NAME.function`. Using a node which so far only came
+  with another, with the same inputs, is that node and needs no `name=`.
+- `with_inputs` also works on a node of the graph; only that node is added.
+- Within a library its nodes are bound to each other as they are; a library uses another's
+  with `with_inputs`, which is declared, not added.
+- Names are unique also without libraries: defining a second node of a name is an error. The
+  two checks of the database for repeated names are gone.
+- Loading a library by itself fails, saying so.
+- The rows of the outputs say "not connected" and "upstream not connected: NODE".
+- A node with `name=` cannot connect an input called `name`.

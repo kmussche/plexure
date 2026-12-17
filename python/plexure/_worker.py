@@ -1494,11 +1494,36 @@ def _local_sources(script: Path) -> dict:
     return files
 
 
+def _library_sources(script: Path) -> dict:
+    """The files of the packages of the libraries of nodes which were imported
+    from elsewhere than the script's directory (installed ones), by the paths
+    they are imported by from there."""
+    modules = dict(sys.modules)
+    packages = {
+        name.split(".")[0]
+        for name, module in modules.items()
+        if getattr(module, "__plexure_library__", False)
+    }
+    local = set(_local_paths(script))
+    files = {}
+    for name, module in modules.items():
+        file = getattr(module, "__file__", None)
+        if name.split(".")[0] not in packages or not file or not file.endswith(".py"):
+            continue
+        if Path(file).resolve() in local:
+            continue
+        stem = name.replace(".", "/")
+        path = f"{stem}/__init__.py" if hasattr(module, "__path__") else f"{stem}.py"
+        with tokenize.open(file) as source:
+            files[path] = source.read()
+    return files
+
+
 def _browser_sources(script: Path) -> dict:
     pyodide, pyodide_files = _pyodide.locate()
     return {
         "script": script.name,
-        "files": _local_sources(script),
+        "files": _local_sources(script) | _library_sources(script),
         "pyodide": pyodide,
         "pyodide_files": pyodide_files,
     }
@@ -2020,6 +2045,11 @@ class Worker:
             # edit made within a second of the previous one.
             exec(compile(script.read_bytes(), str(script), "exec"), module.__dict__)  # noqa: S102
             _restore_backend_variable()
+            if module.__dict__.get("__plexure_library__"):
+                raise ImportError(
+                    f"{script.name} is a library of nodes (`plexure.library()`): "
+                    "open a file which uses it"
+                )
             graph = plexure.graph()
             self.functions = node_functions()
             self.returns = [node["returns"] for node in graph["nodes"]]

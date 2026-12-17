@@ -1,6 +1,7 @@
 """Plexure: structure Python code as a parameterized compute graph.
 
-Decorate functions with :func:`node`, connect them with :func:`bind` (also to one
+Decorate functions with :func:`node` (in a file which calls :func:`library` to be used elsewhere, with
+``node.with_inputs``), connect them with :func:`bind` (also to one
 of several sources, with :func:`conditional`, to all
 stored results of one, with :func:`query`, or to what a small function makes of
 a source, with :func:`transform`, or to a node computed with some parameters
@@ -32,6 +33,7 @@ from ._plexure import (
     RECENT,
     AxisValues,
     Export,
+    Input,
     Node,
     Override,
     Parameter,
@@ -45,6 +47,7 @@ from ._plexure import (
     image,
     job,
     jobs_json,
+    library,
     metadata,
     node,
     override,
@@ -67,6 +70,7 @@ __all__ = [
     "Cancelled",
     "Export",
     "Image",
+    "Input",
     "Node",
     "Override",
     "Parameter",
@@ -90,6 +94,7 @@ __all__ = [
     "image",
     "job",
     "jobs",
+    "library",
     "metadata",
     "node",
     "override",

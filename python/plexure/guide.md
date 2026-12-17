@@ -174,7 +174,8 @@ def greeting(name: str = "world", times: int = 2) -> str:
 
 Connects inputs to other nodes or to explicit parameters. It goes below `@node()`.
 Several can be stacked, each input bound once. Only things defined earlier can be bound,
-so there are no cycles. Types are not checked between nodes.
+so there are no cycles. Types are not checked between nodes. Names of nodes are unique in a
+file (see "Libraries of nodes" for using a node twice).
 
 ```python
 from plexure import Parameter, bind, node
@@ -1649,6 +1650,80 @@ another branch is not affected, nor is a node which only has an overlay or metad
 the disabled one, or queries its history. Tabs keep what they showed, faded. A parameter
 which only disabled nodes take is grayed. A node which still lacks the value of a parameter
 is faded in the same way. Jobs which need a disabled node fail and say which.
+
+A node with an input which is to be connected and is not (see "Libraries of nodes") is
+disabled too, and says "not connected".
+
+### Libraries of nodes
+
+A file which calls `plexure.library()` before its nodes is a library: its `@node()`
+functions are not in the graph, and it is not opened by itself. `plexure.Input()` marks an
+input which whoever uses the node connects; it is no parameter.
+
+```python
+# signal_tools.py
+import plexure
+
+plexure.library()
+
+@plexure.node()
+@plexure.bind(data=plexure.Input())
+def centred(data: list) -> list[float]:
+    mean = sum(data) / len(data)
+    return [value - mean for value in data]
+
+@plexure.node()
+@plexure.bind(signal=centred)
+def energy(signal: list, scale: float = 1.0) -> float:
+    return scale * sum(value * value for value in signal)
+```
+
+`node.with_inputs(**inputs)` makes a node of the graph of it, with the inputs bound to
+anything `bind` takes. It brings everything upstream of it inside the library: nodes,
+parameters and the rest.
+
+```python
+import signal_tools
+
+import plexure
+
+@plexure.node()
+def recording(samples: int = 5) -> list:
+    return list(range(samples))
+
+@plexure.node()
+def reference() -> list:
+    return [1, 1, 1]
+
+# `signal_tools.energy`, and `signal_tools.centred` upstream of it.
+energy = signal_tools.energy.with_inputs(data=recording)
+# Takes the same from the library, so shares `signal_tools.centred`.
+scaled = signal_tools.energy.with_inputs(
+    data=recording, scale=plexure.Parameter[float]("scale"), name="scaled"
+)
+# Connects it otherwise, so gets its own: `other.centred`.
+other = signal_tools.energy.with_inputs(data=reference, name="other")
+
+@plexure.node()
+@plexure.bind(a=energy, b=other)
+def ratio(a: float, b: float) -> float:
+    return a / (b or 1.0)
+```
+
+- A node is called like its function, after the module: `signal_tools.energy`. A second use
+  has to say its own with `name=`. Names of nodes are unique in a file.
+- An input given to `with_inputs` is that input of the node used, and every
+  `plexure.Input()` of that name upstream of it. One left unconnected is no error: the node
+  is disabled.
+- Uses share an upstream node as long as nothing it takes differs. A use which needs its
+  own gets a copy called after its `name=`, as `other.centred`.
+- Binding an input to a node of a library as it is, without `with_inputs`, is refused.
+  Inside the library its nodes are bound to each other as usual, and a library can use
+  another with `with_inputs`.
+- A library can lie beside the script, where it is watched like any module of the project,
+  or be installed, which is not watched.
+- `with_inputs` works on any node, to have it a second time with other inputs:
+  `double.with_inputs(value=other, name="double_other")`.
 
 ### Showing values while debugging
 

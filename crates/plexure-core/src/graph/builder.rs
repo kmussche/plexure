@@ -310,9 +310,13 @@ impl Graph {
             }
         }
         self.check_tables()?;
+        let mut names = HashSet::new();
         for (i, node) in self.nodes.iter().enumerate() {
             if node.id.0 != i {
                 return Err(GraphError::BadId(format!("node {i}")));
+            }
+            if !names.insert(node.name.as_str()) {
+                return Err(GraphError::DuplicateName(node.name.clone()));
             }
             self.check_references(node)?;
             self.check_browser(node)?;

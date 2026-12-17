@@ -423,7 +423,8 @@ impl Binding {
             | Self::Cancel
             | Self::Run
             | Self::Parameters
-            | Self::Implicit => {
+            | Self::Implicit
+            | Self::Unconnected => {
                 return Vec::new();
             }
         };

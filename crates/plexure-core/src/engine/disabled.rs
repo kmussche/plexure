@@ -1,10 +1,11 @@
-//! Nodes which are switched off: by the user (by name, for the whole file) or
-//! in the code ([`crate::graph::Node::disabled`]). They are not computed, and
+//! Nodes which are switched off: by the user (by name, for the whole file), in
+//! the code ([`crate::graph::Node::disabled`]) or for want of a connection
+//! ([`crate::graph::Node::unconnected`]). They are not computed, and
 //! neither is what takes something from them through a branch in use.
 
 use super::{Engine, overrides_of, stays};
 use crate::engine::instances::ContextId;
-use crate::graph::{EdgeKind, NodeId, Vertex};
+use crate::graph::{EdgeKind, Node, NodeId, Vertex};
 use std::collections::BTreeSet;
 
 impl Engine {
@@ -33,12 +34,13 @@ impl Engine {
         let graph = self.chosen.graph(context);
         let mut off = vec![None; graph.nodes().len()];
         let named = |name: &String| self.disabled_names.contains(name);
-        if !graph.nodes().iter().any(|n| n.disabled || named(&n.name)) {
+        let by_code = |n: &Node| n.disabled || n.unconnected().is_some();
+        if !(graph.nodes().iter()).any(|n| by_code(n) || named(&n.name)) {
             return off;
         }
         for &id in graph.topological_order() {
             let node = &graph.nodes()[id.0];
-            if node.disabled || named(&node.name) {
+            if by_code(node) || named(&node.name) {
                 off[id.0] = Some(id);
                 continue;
             }

@@ -1044,7 +1044,15 @@ fn settled(engine: &Engine, context: ContextId, targets: &[NodeId]) -> Option<Re
             NodeState::Browser => format!("{}: computed by browsers", name(target)),
             NodeState::Idle => format!("{}: not computed", name(target)),
             NodeState::Disabled { node } => {
-                format!("{}: `{}` is disabled", name(target), name(*node))
+                let unconnected = engine.graph().node(*node).and_then(|n| n.unconnected());
+                match unconnected {
+                    Some(input) => format!(
+                        "{}: input `{input}` of `{}` is not connected",
+                        name(target),
+                        name(*node)
+                    ),
+                    None => format!("{}: `{}` is disabled", name(target), name(*node)),
+                }
             }
         };
         if outcome.is_ok() {

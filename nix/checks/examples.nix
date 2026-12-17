@@ -16,6 +16,8 @@ pkgs.runCommand "examples"
     # For the database of results.
     export XDG_DATA_HOME=$TMPDIR/data
     for example in examples/*.py; do
+      # A library of nodes is not opened by itself.
+      grep -qx 'plexure.library()' "$example" && continue
       plexure web --port 0 "$example" > out.txt &
       pid=$!
       for _ in $(seq 50); do grep -q 'http://' out.txt && break; sleep 0.2; done

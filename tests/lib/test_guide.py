@@ -14,6 +14,12 @@ import plexure
 
 GUIDE = Path(plexure.__file__).with_name("guide.md").read_text()
 EXAMPLES = re.findall(r"^```python\n(.*?)^```$", GUIDE, re.MULTILINE | re.DOTALL)
+# Libraries of nodes among them, by the file name their first line says.
+LIBRARIES = {
+    named[1]: source
+    for source in EXAMPLES
+    if (named := re.match(r"# (\w+\.py)\n", source)) and "plexure.library()" in source
+}
 # What the examples may need, which Plexure itself does not.
 OPTIONAL = {
     "numpy": "numpy",
@@ -231,6 +237,10 @@ def test_the_example_computes_every_node(source, tmp_path):
         # Not imported here: only the worker does (see test_worker.require).
         if needle in source and importlib.util.find_spec(module) is None:
             pytest.skip(f"{module} is not installed")
+    if source in LIBRARIES.values():
+        pytest.skip("a library of nodes is not opened by itself")
+    for name, library in LIBRARIES.items():
+        (tmp_path / name).write_text(library)
     script = tmp_path / "example.py"
     script.write_text(source)
     compute_every_node(script)

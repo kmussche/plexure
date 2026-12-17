@@ -71,6 +71,30 @@ class Node(Generic[P, R]):
     @property
     def func(self) -> Callable[P, R]: ...
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R: ...
+    def with_inputs(self, *, name: str | None = None, **inputs: object) -> Node[P, R]:
+        """A new node computing the same function, with ``inputs`` bound to what
+        they are given, as by :func:`bind`. It is how a node of a library (see
+        :func:`library`) is used, and how a node is used again.
+
+        ``name`` is that of the node: else it is the function's (of a library,
+        with the module before it, as ``signal.spectrum``), and a second use
+        has to pass it. An input of this name is connected here, and every
+        input to be connected (:class:`Input`) of that name upstream in the
+        library. What a use takes from the library comes with it, shared with
+        other uses unless it takes something else there.
+        """
+
+class Input:
+    """To bind an input to which is to be connected by ``with_inputs``, and is no
+    parameter. A node with an input which is not connected is disabled, and so
+    is what takes its result.
+    """
+
+def library() -> None:
+    """Says that the file calling it is a library of nodes: its ``@node()``
+    functions are only in the graph where ``with_inputs`` uses them, and the file
+    is not opened by itself. Call it before the first node of the file.
+    """
 
 class _BoundFunction(Generic[P, R]):
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R: ...
@@ -277,7 +301,8 @@ def bind(
     | Setter
     | Conditional
     | Override
-    | Transform,
+    | Transform
+    | Input,
 ) -> _Bind:
     """Bind inputs of a function to other nodes, explicit parameters, queries,
     setters, one of several sources by :func:`conditional`, a node computed

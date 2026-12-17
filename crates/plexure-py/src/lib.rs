@@ -3,6 +3,9 @@
 //! `node`, `bind`, `image`, `plot` and `Parameter` build up the *global* compute graph, which lives
 //! in this module and is exposed to Python as a JSON document (`graph_json`).
 
+mod library;
+
+use library::{Declaration, Instance};
 use plexure_core::Query as Queried;
 use plexure_core::command::resolve_parameter;
 use plexure_core::database::check_mode;
@@ -28,7 +31,7 @@ use pyo3::types::{
 };
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The global compute graph. `epoch` changes on `clear_graph`, so that objects
 /// created before are recognised as stale instead of aliasing new ones.
@@ -50,6 +53,8 @@ struct Global {
     deciders: Vec<Option<Decider>>,
     /// The jobs `plexure.job` declared, in order.
     jobs: Vec<JobDecl>,
+    /// The nodes made of those of libraries.
+    instances: Vec<Instance>,
     epoch: u64,
 }
 
@@ -77,6 +82,7 @@ static GLOBAL: Mutex<Global> = Mutex::new(Global {
     tables: Vec::new(),
     deciders: Vec::new(),
     jobs: Vec::new(),
+    instances: Vec::new(),
     epoch: 0,
 });
 
@@ -1041,6 +1047,30 @@ struct Node {
     name: String,
     /// The parameter it says what is like, if it returns one.
     parameter: Option<ParamId>,
+    /// What it was decorated with, to make more of it.
+    declared: Arc<Declaration>,
+    /// Of a library: not in the graph, so `id` and `epoch` are of none.
+    library: bool,
+}
+
+impl Node {
+    /// A node of a library.
+    fn declaration(py: Python<'_>, declared: Declaration, name: String) -> Self {
+        Self {
+            id: NodeId(usize::MAX),
+            epoch: u64::MAX,
+            func: declared.bound.func.clone_ref(py),
+            name,
+            parameter: None,
+            declared: Arc::new(declared),
+            library: true,
+        }
+    }
+
+    /// Whether it defines a parameter.
+    fn defines(&self) -> bool {
+        self.parameter.is_some() || (self.library && self.declared.defines.is_some())
+    }
 }
 
 #[pymethods]
@@ -1063,6 +1093,34 @@ impl Node {
 
     fn __repr__(&self) -> String {
         format!("<plexure.Node {}>", self.name)
+    }
+
+    /// A new node computing the same function, with `inputs` bound as by
+    /// `bind`, called `name`. See `plexure.library`.
+    #[pyo3(signature = (*, name=None, **inputs))]
+    fn with_inputs(
+        slf: &Bound<'_, Self>,
+        name: Option<String>,
+        inputs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<Node>> {
+        library::with_inputs(slf, name, inputs)
+    }
+}
+
+/// What an input bound to it is: to be connected by `with_inputs`, and no
+/// parameter. A node with one not connected is not computed.
+#[pyclass(module = "plexure", frozen, name = "Input")]
+struct ToConnect {}
+
+#[pymethods]
+impl ToConnect {
+    #[new]
+    fn new() -> Self {
+        Self {}
+    }
+
+    fn __repr__(&self) -> &'static str {
+        "Input()"
     }
 }
 
@@ -1148,8 +1206,11 @@ impl Condition {
     fn of(value: &Bound<'_, PyAny>) -> PyResult<Self> {
         let what = "the condition of `conditional`";
         if let Ok(node) = value.cast::<Node>()
-            && node.get().parameter.is_none()
+            && !node.get().defines()
         {
+            if node.get().library && node.get().declared.decider.is_some() {
+                return Ok(Self::Result(node.clone().unbind()));
+            }
             let g = global();
             let node = node.get();
             let decider = g.deciders.get(node.id.0).and_then(Option::as_ref);
@@ -1169,6 +1230,10 @@ impl Condition {
     fn ty(&self, py: Python<'_>) -> Option<String> {
         match self {
             Self::Target(target) => target.ty(py),
+            Self::Result(node) if node.get().library => {
+                let decider = node.get().declared.decider.as_ref();
+                decider.map(|(ty, _)| ty.clone())
+            }
             Self::Result(node) => {
                 let g = global();
                 let decider = g.deciders.get(node.get().id.0)?.as_ref()?;
@@ -1181,6 +1246,10 @@ impl Condition {
     fn choice(&self, py: Python<'_>) -> Option<Choice> {
         match self {
             Self::Target(target) => target.choice(py),
+            Self::Result(node) if node.get().library => {
+                let (_, choice) = node.get().declared.decider.as_ref()?;
+                choice.as_ref().map(|c| c.clone_ref(py))
+            }
             Self::Result(node) => {
                 let g = global();
                 let decider = g.deciders.get(node.get().id.0)?.as_ref()?;
@@ -1194,6 +1263,10 @@ impl Target {
     /// The type of the parameter, as text.
     fn ty(&self, py: Python<'_>) -> Option<String> {
         match self {
+            Self::Node(n) if n.get().library => {
+                let defines = n.get().declared.defines.as_ref();
+                defines.map(|(ty, ..)| ty.clone())
+            }
             Self::Node(n) => {
                 let node = n.get();
                 defined(py, node, node.parameter?).map(|(ty, _)| ty)
@@ -1212,7 +1285,7 @@ fn branch_of(value: &Bound<'_, PyAny>, constant: bool) -> PyResult<BranchOf> {
         )));
     }
     if let Ok(node) = value.cast::<Node>() {
-        return Ok(if node.get().parameter.is_some() {
+        return Ok(if node.get().defines() {
             BranchOf::Parameter(Target::Node(node.clone().unbind()))
         } else {
             BranchOf::Node(node.clone().unbind())
@@ -1442,6 +1515,8 @@ enum Source {
     Run,
     /// An input annotated `plexure.Parameters`.
     Parameters,
+    /// `plexure.Input()`.
+    Unconnected,
     Setter(Target),
     Node(Py<Node>),
     /// A node computed with some parameters set otherwise.
@@ -1467,6 +1542,7 @@ impl Source {
             Self::Cancel => Self::Cancel,
             Self::Run => Self::Run,
             Self::Parameters => Self::Parameters,
+            Self::Unconnected => Self::Unconnected,
             Self::Setter(t) => Self::Setter(t.clone_ref(py)),
             Self::Node(n) => Self::Node(n.clone_ref(py)),
             Self::Override(o) => Self::Override(o.clone_ref(py)),
@@ -1510,6 +1586,10 @@ impl Target {
     /// The values of the parameter, if it is of an enum, flag or `Literal`.
     fn choice(&self, py: Python<'_>) -> Option<Choice> {
         match self {
+            Self::Node(n) if n.get().library => {
+                let (_, choice, _) = n.get().declared.defines.as_ref()?;
+                choice.as_ref().map(|c| c.clone_ref(py))
+            }
             Self::Node(n) => {
                 let node = n.get();
                 node.parameter.and_then(|id| defined(py, node, id)?.1)
@@ -1541,7 +1621,7 @@ impl Target {
             return Ok(Self::Parameter(parameter.clone().unbind()));
         }
         match value.cast::<Node>() {
-            Ok(node) if node.get().parameter.is_some() => Ok(Self::Node(node.clone().unbind())),
+            Ok(node) if node.get().defines() => Ok(Self::Node(node.clone().unbind())),
             _ => Err(PyTypeError::new_err(format!(
                 "`keys` takes parameters made with Parameter[type](name) or nodes returning \
                  one, not {}",
@@ -1556,7 +1636,7 @@ impl Target {
             return Ok(Self::Parameter(parameter.clone().unbind()));
         }
         match value.cast::<Node>() {
-            Ok(node) if node.get().parameter.is_some() => Ok(Self::Node(node.clone().unbind())),
+            Ok(node) if node.get().defines() => Ok(Self::Node(node.clone().unbind())),
             _ => Err(PyTypeError::new_err(format!(
                 "{what} can only set a Parameter or a node returning one, not {}",
                 value.repr()?
@@ -1668,7 +1748,8 @@ impl BoundFunction {
                 plugin_view: bound.plugin_view,
             });
         }
-        if !target.is_callable() {
+        // `node` says so itself.
+        if !target.is_callable() && decorator != "node" {
             return Err(PyTypeError::new_err(format!(
                 "`{decorator}` can only decorate a function"
             )));
@@ -1845,7 +1926,7 @@ fn overlay_nodes(overlay: &Bound<'_, PyAny>) -> PyResult<Vec<Py<Node>>> {
     let mut nodes: Vec<Py<Node>> = Vec::new();
     for value in values {
         let node = match value.cast::<Node>() {
-            Ok(node) if node.get().parameter.is_none() => node.clone().unbind(),
+            Ok(node) if !node.get().defines() => node.clone().unbind(),
             _ => {
                 return Err(PyTypeError::new_err(format!(
                     "overlay must be a node or a list of nodes, not {}",
@@ -2126,6 +2207,14 @@ fn query(target: &Bound<'_, PyAny>, what: Option<&Bound<'_, PyAny>>, all: bool) 
     };
     let of = node.get();
     let refused = |why: &str| PyValueError::new_err(format!("`query({})`: {why}", of.name));
+    // Of a library, what its node will be is looked at once it is made.
+    if of.library {
+        return Ok(Query {
+            node: Some(node.clone().unbind()),
+            table: None,
+            said: format!("{}, \"history\"", of.name),
+        });
+    }
     let g = global();
     if of.epoch != g.epoch {
         return Err(refused("the node is from before `clear_graph`"));
@@ -2375,6 +2464,8 @@ fn source_of(py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<S
         Source::Conditional(conditional.clone().unbind())
     } else if let Ok(setter) = value.cast::<Setter>() {
         Source::Setter(setter.get().target.clone_ref(py))
+    } else if value.is_instance_of::<ToConnect>() {
+        Source::Unconnected
     } else if let Ok(overridden) = value.cast::<Override>() {
         Source::Override(overridden.clone().unbind())
     } else {
@@ -2399,6 +2490,7 @@ fn transformed_source(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Sour
     }
     match source_of(py, "", value) {
         Ok(Source::Setter(_)) => refused("a setter"),
+        Ok(Source::Unconnected) => refused("an Input(): transform what you connect to it"),
         // The annotation of the input says what the records are read into.
         Ok(Source::Table { .. }) => refused("the records of a table of metadata"),
         Ok(source) => Ok(source),
@@ -2461,7 +2553,7 @@ impl Override {
                 node.get_type().qualname()?
             )));
         };
-        if node.get().parameter.is_some() {
+        if node.get().defines() {
             return Err(PyTypeError::new_err(format!(
                 "override() takes a node computing a result: `{}` defines a parameter",
                 node.get().name
@@ -2607,6 +2699,25 @@ impl Applied {
     }
 }
 
+/// What input `name` is bound to by `value`, and what `transform` applies to
+/// what it is given.
+fn bound_source(
+    py: Python<'_>,
+    name: &str,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<(Source, Option<Applied>)> {
+    let Ok(transform) = value.cast::<Transform>() else {
+        return Ok((source_of(py, name, value)?, None));
+    };
+    let transform = transform.get();
+    let applied = Applied {
+        function: transform.function.clone_ref(py),
+        text: transform.text.clone(),
+    };
+    let source = transformed_source(py, transform.source.bind(py))?;
+    Ok((source, Some(applied)))
+}
+
 /// Binds inputs of the decorated function to other nodes or to explicit parameters:
 /// `@bind(value=some_node, x=some_parameter)`. Apply it below `@node()`.
 #[pyfunction]
@@ -2616,19 +2727,8 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
     let mut transforms = Vec::new();
     for (name, value) in bindings.into_iter().flat_map(|d| d.iter()) {
         let name: String = name.extract()?;
-        let source = if let Ok(transform) = value.cast::<Transform>() {
-            let transform = transform.get();
-            transforms.push((
-                name.clone(),
-                Applied {
-                    function: transform.function.clone_ref(py),
-                    text: transform.text.clone(),
-                },
-            ));
-            transformed_source(py, transform.source.bind(py))?
-        } else {
-            source_of(py, &name, &value)?
-        };
+        let (source, applied) = bound_source(py, &name, &value)?;
+        transforms.extend(applied.map(|a| (name.clone(), a)));
         out.push((name, source));
     }
     if out.is_empty() {
@@ -2644,6 +2744,7 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
 
 /// The decorator returned by `node()`.
 #[pyclass(module = "plexure", frozen)]
+#[derive(Clone)]
 struct NodeDecorator {
     browser: bool,
     worker: Option<String>,
@@ -2659,59 +2760,26 @@ impl NodeDecorator {
         if target.is_instance_of::<Node>() {
             return Err(PyTypeError::new_err("this function is already a node"));
         }
-        let (func, bindings, transforms, select, image, plot, plugin_view) =
-            match target.cast::<BoundFunction>() {
-                Ok(bound) => {
-                    let bound = bound.get();
-                    (
-                        bound.func.bind(py).clone(),
-                        bound
-                            .bindings
-                            .iter()
-                            .map(|(n, s)| (n.as_str(), s))
-                            .collect::<Vec<_>>(),
-                        bound
-                            .transforms
-                            .iter()
-                            .map(|(n, a)| (n.as_str(), a))
-                            .collect::<Vec<_>>(),
-                        bound
-                            .select
-                            .iter()
-                            .map(|(n, t)| (n.as_str(), t))
-                            .collect::<Vec<_>>(),
-                        bound.image.as_ref(),
-                        bound.plot,
-                        bound.plugin_view,
-                    )
-                }
-                Err(_) => (
-                    target.clone(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    None,
-                    None,
-                    None,
-                ),
-            };
+        let bound = BoundFunction::from_target(target, "node")?;
+        let func = bound.func.bind(py).clone();
         if !func.is_callable() {
             return Err(PyTypeError::new_err("`node` can only decorate a function"));
         }
-        let decorations = Decorations {
-            transforms,
-            select,
-            image,
-            plot,
-            plugin_view,
-        };
         // Before registering, so that nothing is added if it is refused.
-        if self.lazy && func.is_callable() && returns_parameter(&func)? {
+        if self.lazy && returns_parameter(&func)? {
             return Err(PyValueError::new_err(
                 "a node returning a Parameter cannot have lazy=True",
             ));
         }
-        register(py, &func, &bindings, decorations, self)
+        if library::of_library(&func) {
+            return library::declare(py, bound, self);
+        }
+        let name = func
+            .getattr("__name__")
+            .and_then(|n| n.extract())
+            .unwrap_or_else(|_| "<callable>".into());
+        let declared = library::declaration(py, bound, self)?;
+        register(py, Arc::new(declared), name)
     }
 }
 
@@ -2847,20 +2915,33 @@ fn given_by_annotation(
     Ok(out)
 }
 
-/// Inspects `func` and adds it to the global graph.
-fn register(
-    py: Python<'_>,
-    func: &Bound<'_, PyAny>,
-    bindings: &[(&str, &Source)],
-    decorations: Decorations<'_>,
-    settings: &NodeDecorator,
-) -> PyResult<Node> {
+/// Inspects the function of `declared` and adds it to the global graph as the
+/// node `name`.
+fn register(py: Python<'_>, declared: Arc<Declaration>, name: String) -> PyResult<Node> {
+    let bound = &declared.bound;
+    let settings = &declared.settings;
+    // What a node of a library refers to is made before it.
+    let refers = library::references(py, bound)?;
+    let made = |node: &Py<Node>| declared.made.iter().find(|(from, _)| from.is(node));
+    if let Some(node) = refers
+        .iter()
+        .find(|n| n.get().library && made(n).is_none())
+    {
+        return Err(library::refuse_library(&node.get().name));
+    }
+    let func = bound.func.bind(py);
+    let bindings: Vec<(&str, &Source)> =
+        (bound.bindings.iter().map(|(n, s)| (n.as_str(), s))).collect();
+    let bindings = bindings.as_slice();
+    let decorations = Decorations {
+        transforms: (bound.transforms.iter().map(|(n, a)| (n.as_str(), a))).collect(),
+        select: bound.select.iter().map(|(n, t)| (n.as_str(), t)).collect(),
+        image: bound.image.as_ref(),
+        plot: bound.plot,
+        plugin_view: bound.plugin_view,
+    };
     let browser = settings.browser;
     let storage = &settings.storage;
-    let name: String = func
-        .getattr("__name__")
-        .and_then(|n| n.extract())
-        .unwrap_or_else(|_| "<callable>".into());
     let doc: Option<String> = func.getattr("__doc__").ok().and_then(|d| d.extract().ok());
     let doc = doc.as_deref().and_then(plexure_core::doc::clean);
 
@@ -2897,7 +2978,15 @@ fn register(
             .iter()
             .any(|info| info.class.bind(py).is(class.bind(py)))
         {
-            infos.push(TableInfo::of(class.bind(py))?);
+            let mut info = TableInfo::of(class.bind(py))?;
+            for key in &mut info.keys {
+                if let Target::Node(node) = key
+                    && let Some((_, instance)) = made(node)
+                {
+                    *node = instance.clone_ref(py);
+                }
+            }
+            infos.push(info);
         }
     }
     let info_of = |class: &Py<PyAny>| infos.iter().find(|i| i.class.bind(py).is(class.bind(py)));
@@ -2987,6 +3076,7 @@ fn register(
                         | Source::Cancel
                         | Source::Run
                         | Source::Parameters
+                        | Source::Unconnected
                         | Source::Conditional(_)
                 )
             );
@@ -3191,6 +3281,7 @@ fn register(
         }
     }
 
+    let func = func.clone().unbind();
     let mut g = global();
     let epoch = g.epoch;
     let mut staged = Staged::new(&g);
@@ -3275,6 +3366,17 @@ fn register(
                 if n.epoch != epoch {
                     return Err(stale(&iname));
                 }
+                let found = g.graph.node(n.id);
+                let has_history = found.is_some_and(|f| {
+                    f.storage.persist && ValueType::from_annotation(&f.returns).is_some()
+                });
+                if !has_history {
+                    return Err(PyValueError::new_err(format!(
+                        "`query({})`: only nodes with `persist` returning float, int, bool, \
+                         str or pathlib.Path have a history",
+                        n.name
+                    )));
+                }
                 Binding::Query {
                     node: n.id,
                     what: *what,
@@ -3295,6 +3397,7 @@ fn register(
             Some((_, Source::Cancel)) => Binding::Cancel,
             Some((_, Source::Run)) => Binding::Run,
             Some((_, Source::Parameters)) => Binding::Parameters,
+            Some((_, Source::Unconnected)) => Binding::Unconnected,
             Some((_, Source::Conditional(c))) => {
                 let c = c.get();
                 let (condition, by_node) = match &c.condition {
@@ -3446,16 +3549,18 @@ fn register(
         .map_err(graph_error)?;
     staged.commit(&mut g);
     g.tables.extend(new_classes);
-    g.functions.push(func.clone().unbind());
+    g.functions.push(func.clone_ref(py));
     g.deciders.push(decider);
     g.input_values.push(input_values);
     g.input_transforms.push(input_transforms);
     Ok(Node {
         id,
         epoch,
-        func: func.clone().unbind(),
+        func,
         name,
         parameter,
+        declared: declared.clone(),
+        library: false,
     })
 }
 
@@ -3722,6 +3827,7 @@ fn clear_graph() {
             std::mem::take(&mut g.tables),
             std::mem::take(&mut g.deciders),
             std::mem::take(&mut g.jobs),
+            std::mem::take(&mut g.instances),
         )
     };
     // Dropped without the lock: finalizers may call back into Plexure.
@@ -4169,6 +4275,9 @@ fn node_name(g: &Global, value: &Bound<'_, PyAny>) -> Result<String, String> {
         ));
     };
     let node = node.get();
+    if node.library {
+        return Err(library::refuse_library(&node.name).to_string());
+    }
     if node.epoch != g.epoch || g.graph.nodes.get(node.id.0).is_none() {
         return Err(format!(
             "the node `{}` was made before `clear_graph` and is gone",
@@ -4394,6 +4503,8 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ALL", AxisChoice { all: true }.into_pyobject(m.py())?)?;
     m.add("RECENT", AxisChoice { all: false }.into_pyobject(m.py())?)?;
     m.add_class::<Node>()?;
+    m.add_class::<ToConnect>()?;
+    m.add_function(wrap_pyfunction!(library::library, m)?)?;
     m.add_class::<Parameter>()?;
     Ok(())
 }

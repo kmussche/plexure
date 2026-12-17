@@ -117,3 +117,27 @@ fn only_the_branch_in_use_disables() {
     finish(&mut e);
     assert!(done(&e)[2], "{:?}", e.node_states());
 }
+
+#[test]
+fn a_node_with_an_input_not_connected_is_disabled() {
+    let mut graph = GraphBuilder::new();
+    let open = graph
+        .add_node(
+            "open",
+            None,
+            vec![input("data", "int", Binding::Unconnected)],
+            "int",
+        )
+        .unwrap();
+    graph
+        .add_node(
+            "after",
+            None,
+            vec![input("x", "int", Binding::Node { node: open })],
+            "int",
+        )
+        .unwrap();
+    let mut e = engine(graph.build().unwrap());
+    assert_eq!(finish(&mut e), [0usize; 0]);
+    assert_eq!(e.node_states(), [disabled(0), disabled(0)]);
+}

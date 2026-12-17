@@ -74,13 +74,7 @@ fn find_in(root: &Path, nodes_only: bool, mut left: usize) -> Result<Found, Stri
                 if listed(&name, true) && !installed {
                     dirs.push_back((path, format!("{prefix}{name}/")));
                 }
-            } else if listed(&name, false)
-                && if nodes_only {
-                    read_source(&path).is_some_and(|s| defines_nodes(&s))
-                } else {
-                    path.is_file()
-                }
-            {
+            } else if listed(&name, false) && shown(&path, nodes_only) {
                 found.files.push(format!("{prefix}{name}"));
             }
         }
@@ -90,6 +84,17 @@ fn find_in(root: &Path, nodes_only: bool, mut left: usize) -> Result<Found, Stri
         (name.to_lowercase(), path.clone())
     });
     Ok(found)
+}
+
+/// Whether the file at `path` is one to pick: a regular file, or with
+/// `nodes_only` one which has nodes, and no library of nodes, which is not shown
+/// by itself.
+fn shown(path: &Path, nodes_only: bool) -> bool {
+    match read_source(path) {
+        Some(source) => !is_library(&source) && (!nodes_only || defines_nodes(&source)),
+        // Too large to tell.
+        None => !nodes_only && path.is_file(),
+    }
 }
 
 /// The text of a file, unless it is too large or not a regular file (reading a
@@ -114,28 +119,8 @@ pub fn defines_nodes(source: &str) -> bool {
     let mut lines = source.trim_start_matches('\u{feff}').lines();
     while let Some(line) = lines.next() {
         let line = code(line);
-        if let Some(modules) = line.strip_prefix("import ") {
-            for (module, alias) in modules.split(',').map(imported) {
-                if module == "plexure" || module.starts_with("plexure.") {
-                    names.push(format!("{}.node", alias.unwrap_or("plexure")));
-                }
-            }
-        } else if let Some(rest) = line.strip_prefix("from plexure import ") {
-            let mut list = rest.to_owned();
-            if list.starts_with('(') {
-                while !list.contains(')') {
-                    let Some(next) = lines.next() else { break };
-                    list.push(' ');
-                    list.push_str(code(next));
-                }
-            }
-            let list = list.trim_matches(['(', ')', ' ']);
-            for (name, alias) in list.split(',').map(imported) {
-                if name == "node" || name == "*" {
-                    names.push(alias.unwrap_or("node").to_owned());
-                }
-            }
-        } else if let Some(decorator) = line.strip_prefix('@') {
+        note_imports(line, &mut lines, "node", &mut names);
+        if let Some(decorator) = line.strip_prefix('@') {
             let name = decorator.split('(').next().unwrap_or_default().trim();
             if names.iter().any(|n| n == name) {
                 return true;
@@ -143,6 +128,69 @@ pub fn defines_nodes(source: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether the Python source says it is a library of nodes, by a line
+/// `plexure.library()` which is not indented, under whatever names it imports
+/// `plexure` or `library`. What is in strings of several lines does not count.
+pub fn is_library(source: &str) -> bool {
+    let mut names: Vec<String> = Vec::new();
+    let mut lines = source.trim_start_matches('\u{feff}').lines();
+    // The quotes of the string the line is in, if it is in one.
+    let mut quoted: Option<&str> = None;
+    while let Some(line) = lines.next() {
+        let inside = quoted.is_some();
+        for quotes in ["\"\"\"", "\'\'\'"] {
+            if quoted.is_none_or(|q| q == quotes) && line.matches(quotes).count() % 2 == 1 {
+                quoted = match quoted {
+                    Some(_) => None,
+                    None => Some(quotes),
+                };
+            }
+        }
+        if inside || line.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let line = code(line);
+        note_imports(line, &mut lines, "library", &mut names);
+        let called = line.strip_suffix("()").map(str::trim_end);
+        if called.is_some_and(|called| names.iter().any(|n| n == called)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// If `line` imports Plexure or its `wanted`, notes in `names` what that is
+/// called from then on. `lines` are those after it, for a list in parentheses.
+fn note_imports<'a>(
+    line: &str,
+    lines: &mut impl Iterator<Item = &'a str>,
+    wanted: &str,
+    names: &mut Vec<String>,
+) {
+    if let Some(modules) = line.strip_prefix("import ") {
+        for (module, alias) in modules.split(',').map(imported) {
+            if module == "plexure" || module.starts_with("plexure.") {
+                names.push(format!("{}.{wanted}", alias.unwrap_or("plexure")));
+            }
+        }
+    } else if let Some(rest) = line.strip_prefix("from plexure import ") {
+        let mut list = rest.to_owned();
+        if list.starts_with('(') {
+            while !list.contains(')') {
+                let Some(next) = lines.next() else { break };
+                list.push(' ');
+                list.push_str(code(next));
+            }
+        }
+        let list = list.trim_matches(['(', ')', ' ']);
+        for (name, alias) in list.split(',').map(imported) {
+            if name == wanted || name == "*" {
+                names.push(alias.unwrap_or(wanted).to_owned());
+            }
+        }
+    }
 }
 
 /// A line without indentation and comment.
@@ -186,6 +234,26 @@ mod tests {
             "import plexure\n@plexure.nodes()\ndef a(): ...",
         ] {
             assert!(!defines_nodes(source), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn recognizes_libraries() {
+        for source in [
+            "import plexure\n\nplexure.library()  # not opened by itself\n",
+            "import plexure as px\n\"\"\"Doc.\"\"\"\npx.library()",
+            "from plexure import library, node\nlibrary()",
+        ] {
+            assert!(is_library(source), "{source:?}");
+        }
+        for source in [
+            "import plexure",
+            "import plexure\n# plexure.library()",
+            "import plexure\ndef f():\n    plexure.library()",
+            "\"\"\"\nimport plexure\nplexure.library()\n\"\"\"",
+            "other.library()",
+        ] {
+            assert!(!is_library(source), "{source:?}");
         }
     }
 

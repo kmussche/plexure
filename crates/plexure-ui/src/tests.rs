@@ -9605,3 +9605,27 @@ fn a_node_disabled_in_the_code_cannot_be_enabled() {
         "disabled in the code"
     );
 }
+
+#[test]
+fn a_node_with_an_input_not_connected_says_so() {
+    let mut g = GraphBuilder::new();
+    let open = g
+        .add_node(
+            "lib.open",
+            None,
+            vec![input("data", "int", Binding::Unconnected)],
+            "int",
+        )
+        .unwrap();
+    g.add_node(
+        "after",
+        None,
+        vec![input("x", "int", Binding::Node { node: open })],
+        "int",
+    )
+    .unwrap();
+    let (_mock, mut harness) = connected(g.build().unwrap());
+    harness.run_steps(3);
+    harness.get_by_label("not connected");
+    harness.get_by_label("upstream not connected: lib.open");
+}

@@ -54,6 +54,12 @@ pub(crate) fn output_text_in(app: &PlexureApp, id: NodeId, context: Option<Conte
         Some(NodeState::Disabled { node: by }) => {
             let by_node = graph.node(*by);
             let name = by_node.map_or("?", |n| &n.name);
+            if by_node.is_some_and(|n| n.unconnected().is_some()) {
+                return match *by == id {
+                    true => "not connected".into(),
+                    false => format!("upstream not connected: {name}"),
+                };
+            }
             match (*by == id, by_node.is_some_and(|n| n.disabled)) {
                 (true, true) => "disabled in the code".into(),
                 (true, false) => "disabled".into(),
