@@ -25,11 +25,17 @@ documentation follows. It is not a substitute for reading the code it names. Sec
 
 ## The set
 
-While a set is underway, this file has its table (here its one example row):
+While a set is underway, this file has its table. The set underway makes reloading fast
+(`feat/plans-fast-reload`):
 
 | # | Plan | Size | Needs | Status |
 |---|------|------|-------|--------|
-| 01 | [Title](01-short-name.md) | S, M or L | – | ready |
+| 01 | [Abandon outdated loads](01-abandon-outdated-loads.md) | S | – | ready |
+| 02 | [A spare worker](02-spare-worker.md) | M | 01 | ready |
+| 03 | [Automatic code versions](03-code-versions.md) | M | – | ready |
+| 04 | [Files and impure nodes](04-files-and-pure.md) | L | 03 | ready |
+| 05 | [Keep the cache over a reload](05-cache-over-reload.md) | L | 03, 04 | ready |
+| 06 | [persist with version="auto"](06-persist-auto-version.md) | L | 03, 04 | ready |
 
 Status is one of `ready`, `done`, `hold` (do not start). The set is built on one branch,
 `feat/plans-NAME`, with one pull request; its number goes here when it is opened. The
