@@ -22,3 +22,11 @@ code (and everything upstream) is the same, without bumping a version by hand.
 
 ## Docs
 Guide, specification, decision record, `examples/persistence.py`.
+
+## Done
+- A change of the parameters upstream makes another table (named after a digest of its
+  columns) instead of altering one. Its fingerprint is not checked: the version of a row
+  says what it was made by.
+- The database format did not change.
+- `confirm=True` does not keep such a node from being stored: what is expensive is what
+  one asks to confirm.

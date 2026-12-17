@@ -615,13 +615,14 @@ pub fn database(
     action: Option<DatabaseCommand>,
     json: bool,
 ) -> Result<u8, String> {
-    let change =
-        action.map(
-            |DatabaseCommand::Drop { table }| plexure_core::database::TableChange {
-                action: plexure_core::database::TableAction::Drop,
-                table,
-            },
-        );
+    let change = action.map(|action| {
+        use plexure_core::database::{TableAction, TableChange};
+        let (action, table) = match action {
+            DatabaseCommand::Drop { table } => (TableAction::Drop, table),
+            DatabaseCommand::Prune { table } => (TableAction::Prune, table),
+        };
+        TableChange { action, table }
+    });
     match answer_of(target, Command::Database { change })? {
         Answer::Database(inventory) if json => print_json(&inventory),
         Answer::Database(inventory) => print(&command::render_database(&inventory)),

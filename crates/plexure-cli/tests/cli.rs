@@ -4800,3 +4800,62 @@ def grid() -> np.ndarray:
     let tsv = std::fs::read_to_string(dir.join("grid.tsv")).unwrap();
     assert_eq!(tsv, "0\t1\n1.5\t2.0\n3.0\tnan\n");
 }
+
+#[test]
+fn results_of_an_automatic_version_are_kept_while_the_code_is_the_same() {
+    use plexure_core::database::{DatabaseQuery, TableAction, TableChange};
+    const SOURCE: &str = "import pathlib\nimport plexure\n\n\
+        def note():\n    with open(pathlib.Path(__file__).with_name('calls'), 'a') as file:\n        \
+        file.write('x')\n\n\
+        @plexure.node(persist=True, version='auto')\ndef double(n: int = 2) -> int:\n    \
+        note()\n    return 2 * n\n";
+    let path = script(SOURCE);
+    let database = path.with_file_name("results.sqlite3");
+    let session = Session::new(source(path.clone()).with_database(Some(database)));
+    session.wait_loaded();
+    let calls = || std::fs::read_to_string(path.with_file_name("calls")).unwrap_or_default();
+    let reload_to = |source: &str, result: &str| {
+        std::fs::write(&path, source).unwrap();
+        session.reload();
+        session.wait_loaded();
+        wait_until(&session, |s| {
+            s.running.is_empty()
+                && matches!(node(s, "double"), NodeState::Done { output, .. } if output.text == result)
+        });
+    };
+    let tables = || {
+        let reply = session.database(DatabaseQuery { change: None }, false);
+        let tables = reply.inventory.unwrap().tables;
+        tables
+            .into_iter()
+            .filter(|t| t.node.as_deref() == Some("double"))
+            .collect::<Vec<_>>()
+    };
+    reload_to(SOURCE, "4");
+    assert_eq!(calls().len(), 1);
+
+    let changed = SOURCE.replace("2 * n", "3 * n");
+    reload_to(&changed, "6");
+    assert_eq!(calls().len(), 2);
+    // The rows of both versions are in one table.
+    reload_to(SOURCE, "4");
+    assert_eq!(calls().len(), 2);
+    let found = tables();
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!((found[0].rows, found[0].actions()), (2, vec![TableAction::Prune]));
+
+    let change = TableChange {
+        action: TableAction::Prune,
+        table: found[0].name.clone(),
+    };
+    let reply = session.database(
+        DatabaseQuery {
+            change: Some(change),
+        },
+        false,
+    );
+    assert!(matches!(&reply.outcome, Some(Ok(_))), "{:?}", reply.outcome);
+    assert_eq!(tables()[0].rows, 1);
+    reload_to(&changed, "6");
+    assert_eq!(calls().len(), 3);
+}

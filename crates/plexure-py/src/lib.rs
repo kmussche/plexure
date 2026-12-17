@@ -3802,7 +3802,7 @@ fn node(
         return Err(PyValueError::new_err("version must not be empty"));
     }
     if persist && version.is_none() {
-        return Err(PyValueError::new_err("persist needs a version"));
+        return Err(PyValueError::new_err("persist needs a version, such as version=\"auto\""));
     }
     if persist && browser {
         return Err(PyValueError::new_err(

@@ -1375,6 +1375,60 @@ impl SqliteResults {
         Ok(tables)
     }
 
+    /// Deletes the rows of other versions of the code from the table `name`, if
+    /// [`database::check`] allows that (see [`Self::drop_table`]), and then their
+    /// files. Says what was done.
+    pub fn prune_table(
+        &mut self,
+        name: &str,
+        shown: &Shown,
+        others: &[Shown],
+    ) -> Result<String, String> {
+        let sql = |e: rusqlite::Error| e.to_string();
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        if !Self::has_table(&transaction, name).map_err(sql)? {
+            return Err(format!("the database has no table `{name}`"));
+        }
+        let known = Self::bookkeeping(&transaction).map_err(sql)?;
+        let entry = database::classify(name, &known, Some(shown));
+        database::check(&entry, TableAction::Prune, others)?;
+        let (column, version) = shown.prunable.get(name).ok_or("it has no versions")?;
+        let outdated = format!("FROM {} WHERE {} != ?1", quote(name), quote(column));
+        // Only tables of files and other objects say how a result is stored.
+        let objects = transaction
+            .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")
+            .and_then(|mut found| found.exists([name, FORMAT_COLUMN]))
+            .map_err(sql)?;
+        let mut files = Vec::new();
+        if objects {
+            let query = format!(
+                "SELECT {} {outdated} AND {} = 'file'",
+                quote(RESULT),
+                quote(FORMAT_COLUMN)
+            );
+            let mut statement = transaction.prepare(&query).map_err(sql)?;
+            let paths = statement
+                .query_map([version], |row| row.get::<_, String>(0))
+                .map_err(sql)?;
+            for path in paths {
+                files.push(Stored::File(path.map_err(sql)?));
+            }
+        }
+        let rows = transaction
+            .execute(&format!("DELETE {outdated}"), [version])
+            .map_err(sql)?;
+        transaction.commit().map_err(sql)?;
+        if let Some(folder) = database::folder_of(name) {
+            for old in &files {
+                self.remove_in(&folder, old, &[]);
+            }
+        }
+        Ok(format!("deleted {rows} outdated rows of `{name}`"))
+    }
+
     /// Deletes the table `name` if [`database::check`] allows that, in one step: a
     /// table of results with its bookkeeping and then the files its rows name (only
     /// those [`database::parts_in`] allows for its folder), or an archived copy of

@@ -10,7 +10,9 @@ Run `python examples/persistence.py` to open it in the native UI, or
 3. Change `count`, and then back: the old results are there at once again.
 4. Change the `version` of a node in this file and reload: its results are stored
    anew. "View" > "Database" lists the tables, also that of the old version, which
-   it can delete with its files (or `plexure database drop TABLE`).
+   it can delete with its files (or `plexure database drop TABLE`). `total` has
+   `version="auto"`: change its code instead. The table has the rows of both
+   versions, and "Outdated" (or `plexure database prune TABLE`) deletes the old ones.
 5. "🔁 Job…" in the "…" menu of `measurements`: give `count` the values
    `100, 1000, 10000` and start. They are computed in the background, and the
    database has them when `count` is set to one of them (or `plexure job
@@ -48,7 +50,7 @@ def work() -> None:
 
 
 # Change the version of a node whenever it would return something else for the
-# same parameters.
+# same parameters, or say version="auto" to have that done when its code changes.
 
 
 @node(persist=True, version="1")
@@ -131,6 +133,14 @@ def summary(found: Report) -> dict:
     work()
     low, high = found.range
     return {"points": found.count, "spread": high - low, "range": found.range}
+
+
+@node(persist=True, version="auto")
+@bind(count=count)
+def total(count: int = 1000) -> int:
+    "A version which follows the code"
+    work()
+    return sum(range(count))
 
 
 if __name__ == "__main__":

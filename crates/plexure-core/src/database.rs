@@ -579,6 +579,10 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         return Err(format!("two parameters upstream are named `{name}`"));
     }
 
+    // One table for all versions of the code, with the version in a column.
+    let auto = (version == AUTO_VERSION)
+        .then(|| auto_version(graph, id))
+        .transpose()?;
     let mut made_of = made_of(graph, &upstream, node)?;
     // The library which wrote the stored files reads them; only said when it is
     // not Polars, so that other fingerprints stay as they were.
@@ -630,13 +634,40 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             choices,
         });
     }
-    for n in &nodes {
-        if n.id != id
-            && let Some(version) = &n.storage.version
-        {
+    // The files parameters name are part of what an automatic version finds; one
+    // given by hand says when results change.
+    let files = params.iter().filter(|&&key| {
+        let kind = graph.parameter_kind(key);
+        kind == Some(crate::value::Kind::Value(ValueType::Path))
+    });
+    for &key in files.filter(|_| auto.is_some() && !node.confirm) {
+        columns.push(Column {
+            name: format!("f:{}", encode(&graph.parameter_label(key))),
+            ty: ColumnType::Text,
+            // There is no digest of a file which is not there.
+            optional: true,
+        });
+        sources.push(Source::Data(DataSource::File(key)));
+    }
+    let versions = match &auto {
+        Some(version) => vec![("version".to_owned(), node, version.clone())],
+        None => {
+            let mut versions = Vec::new();
+            for &n in nodes.iter().filter(|n| n.id != id) {
+                let version = match n.storage.version.as_deref() {
+                    Some(AUTO_VERSION) => auto_version(graph, n.id)?,
+                    Some(version) => version.to_owned(),
+                    None => continue,
+                };
+                versions.push((format!("{}.version", n.name), n, version));
+            }
+            versions
+        }
+    };
+    for (field, n, version) in versions {
             let column = format!("v:{}", encode(&n.name));
             fields.push(Field {
-                name: unique_names(&mut taken, format!("{}.version", n.name)),
+                name: unique_names(&mut taken, field),
                 column: column.clone(),
                 ty: ValueType::Str,
             });
@@ -645,8 +676,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
                 ty: ColumnType::Text,
                 optional: false,
             });
-            sources.push(Source::Version(version.clone()));
-        }
+            sources.push(Source::Version(version));
     }
     // Which are not part of the data frame: they say nothing to its reader.
     let always_queried = always.history_set(id);
@@ -677,14 +707,32 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         }),
         ResultType::Object => fields.clear(),
     }
-    let name = table_name(script, &node.name, version);
+    // Of other parameters it is another table.
+    let version = match auto {
+        None => version.to_owned(),
+        Some(_) => {
+            let made: Vec<_> = columns
+                .iter()
+                .map(|c| (&c.name, c.ty.sql(), c.optional))
+                .collect();
+            let object = result == ResultType::Object;
+            let made = json!([made, object]).to_string();
+            format!("{AUTO_VERSION}-{:08x}", hash(&made) >> 32)
+        }
+    };
+    let fingerprint = match node.storage.version.as_deref() == Some(AUTO_VERSION) {
+        // The version of each row says what it was made by.
+        true => AUTO_VERSION.to_owned(),
+        false => Json::Array(made_of).to_string(),
+    };
+    let name = table_name(script, &node.name, &version);
     Ok(Table {
         folder: folder_name(&format!("{}@{version}", node.name), &name),
         name,
         columns,
         sources,
         result,
-        fingerprint: Json::Array(made_of).to_string(),
+        fingerprint,
         fields,
     })
 }
@@ -770,14 +818,25 @@ fn made_of(graph: &Graph, upstream: &[&Node], node: &Node) -> Result<Vec<Json>, 
     Ok(made_of)
 }
 
-/// Tells what `node` computes apart from what a node of the same name computed
-/// before the file was loaded again: the code versions of it and of everything
-/// upstream, and how they are wired. `None` if nothing of it is to be kept over
-/// that: one of them is not pure (`pure=False`), acts (`confirm`) or has no
-/// version.
-pub fn lineage(graph: &Graph, id: NodeId) -> Option<String> {
+/// The `version` of a `persist` node which is that of its code.
+pub const AUTO_VERSION: &str = "auto";
+
+/// What [`made_from`] tells apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    /// In memory, over a reload.
+    Memory,
+    /// In the database, by `version="auto"`.
+    Database,
+}
+
+/// The code versions of `node` and of everything upstream, and how they are
+/// wired; why its results are not found by that otherwise: one of them is not
+/// pure (`pure=False`) or has no version. In memory, one which acts (`confirm`)
+/// is not kept either.
+fn made_from(graph: &Graph, id: NodeId, kept: Kept) -> Result<String, String> {
     let graph = &graph.all_branches();
-    let node = graph.node(id)?;
+    let node = graph.node(id).ok_or("there is no such node")?;
     let upstream: Vec<_> = graph
         .upstream_nodes(id)
         .into_iter()
@@ -785,14 +844,23 @@ pub fn lineage(graph: &Graph, id: NodeId) -> Option<String> {
         .collect();
     let mut versions = Vec::new();
     for n in upstream.iter().copied().chain([node]) {
-        if n.impure || n.confirm {
-            return None;
+        if n.impure {
+            return Err(format!(
+                "`{}` is `pure=False`: its results are not found again",
+                n.name
+            ));
+        }
+        if n.confirm && kept == Kept::Memory {
+            return Err(format!("`{}` acts", n.name));
         }
         // One given by hand says when results change, whatever the code does.
-        let version = n.storage.version.as_ref().or(n.code.as_ref())?;
-        // What is kept of the output depends on these, also with a version given
-        // by hand.
-        versions.push((n.name.as_str(), version, &n.returns, format!("{:?}", n.view)));
+        let given = n.storage.version.as_ref().filter(|v| *v != AUTO_VERSION);
+        let version = given
+            .or(n.code.as_ref())
+            .ok_or_else(|| format!("the code of `{}` has no version", n.name))?;
+        // What is kept of the output in memory depends on the view too.
+        let view = (kept == Kept::Memory).then(|| format!("{:?}", n.view));
+        versions.push((n.name.as_str(), version, &n.returns, view));
     }
     versions.sort_unstable_by(|a, b| a.0.cmp(b.0));
     // What the choices of a parameter are, as values are kept by position.
@@ -800,14 +868,30 @@ pub fn lineage(graph: &Graph, id: NodeId) -> Option<String> {
         .parameter_set(id)
         .iter()
         .filter_map(|&key| match graph.parameter_kind(key)? {
-            crate::value::Kind::Choice(choices) => {
-                Some(json!([graph.parameter_label(key), choices.options, choices.multiple]))
-            }
+            crate::value::Kind::Choice(choices) => Some(json!([
+                graph.parameter_label(key),
+                choices.options,
+                choices.multiple
+            ])),
             crate::value::Kind::Value(_) => None,
         })
         .collect();
-    let made_of = made_of(graph, &upstream, node).ok()?;
-    Some(json!({"versions": versions, "wired": made_of, "choices": choices}).to_string())
+    let made_of = made_of(graph, &upstream, node)?;
+    Ok(json!({"versions": versions, "wired": made_of, "choices": choices}).to_string())
+}
+
+/// Tells what `node` computes apart from what a node of the same name computed
+/// before the file was loaded again; `None` if nothing of it is to be kept over
+/// that.
+pub fn lineage(graph: &Graph, id: NodeId) -> Option<String> {
+    made_from(graph, id, Kept::Memory).ok()
+}
+
+/// What the rows of a node with `version="auto"` have as their version: it
+/// changes with the code of the node or of anything upstream, and with how they
+/// are wired.
+pub fn auto_version(graph: &Graph, id: NodeId) -> Result<String, String> {
+    made_from(graph, id, Kept::Database).map(|made| format!("{:016x}", hash(&made)))
 }
 
 /// The name of the table of `version` of the node `node` of the script `script`.
@@ -1609,5 +1693,29 @@ mod tests {
         assert_ne!(a, file_name("example.org/a/b/dir/script.py"));
         let long = file_name(&"/é".repeat(500));
         assert!(long.len() < 120 && !long.contains('/'), "{long}");
+    }
+
+    #[test]
+    fn an_automatic_version_has_one_table_for_all_code() {
+        let build = |ty: &str, code: &str, impure: bool| {
+            let mut g = GraphBuilder::new();
+            let inputs = vec![input("x", ty, Binding::Implicit)];
+            let f = g.add_node("f", None, inputs, "int").unwrap();
+            g.nodes[f.0].storage = versioned(AUTO_VERSION);
+            g.nodes[f.0].code = Some(code.into());
+            g.nodes[f.0].impure = impure;
+            table(&g.build().unwrap(), f, "a.py")
+        };
+        let one = build("int", "1", false).unwrap();
+        let other = build("int", "2", false).unwrap();
+        assert_eq!(one.name, other.name);
+        assert_eq!(one.fingerprint, other.fingerprint);
+        assert_ne!(one.sources, other.sources);
+        // Of other columns it is another table.
+        assert_ne!(one.name, build("str", "1", false).unwrap().name);
+        // A file is looked for where there is one.
+        let path = build("pathlib.Path", "1", false).unwrap();
+        assert!(path.columns.iter().any(|c| c.name.starts_with("f:") && c.optional));
+        assert!(build("int", "1", true).unwrap_err().contains("pure=False"));
     }
 }

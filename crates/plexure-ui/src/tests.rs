@@ -6615,6 +6615,7 @@ fn the_database_panel_lists_the_tables_and_asks_before_deleting() {
     let (mock, mut harness) = connected(sample());
     tall_window(&mut harness);
     let entry = |name: &str, kind, usage, rows| TableEntry {
+        prunable: false,
         name: name.into(),
         kind,
         script: Some("a.py".into()),
@@ -6743,6 +6744,7 @@ fn the_database_cannot_be_changed_by_who_may_not() {
         s.inventory = Inventory {
             path: "/db/a.sqlite3".into(),
             tables: vec![TableEntry {
+                prunable: false,
                 name: "b.py@f@1".into(),
                 kind: TableKind::Results,
                 script: Some("b.py".into()),

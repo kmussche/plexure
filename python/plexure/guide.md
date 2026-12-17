@@ -933,6 +933,14 @@ For the database:
   same parameters**: its code, a helper, a library or a data file changed. Plexure does
   not notice that, also not in nodes upstream without a version (the node's "…" menu
   lists them). Each version has its own table.
+- `version="auto"` has Plexure notice it instead: results are found while the code of the
+  node and of everything upstream (with the modules of the project and the versions of
+  installed packages it uses), the wiring and the files are the same. So an edit, a
+  refactoring or an upgrade may discard results which took long, and what goes unnoticed
+  (see "What a result depends on") does not. All versions of the code are in one table,
+  with the version as a column; 🗑 "Outdated" in "View" > "Database" or
+  `plexure database prune TABLE` deletes the rows of other versions. A node with
+  `pure=False` upstream keeps nothing.
 - Explicit parameters upstream need names, different from each other. Browser nodes
   cannot use it.
 - The database is `--database FILE` of `plexure ui|web`, else `$PLEXURE_DATABASE`, else a

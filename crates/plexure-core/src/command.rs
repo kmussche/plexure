@@ -1653,6 +1653,7 @@ mod tests {
     fn the_database_is_told_by_kind_a_line_per_table() {
         use crate::database::{TableEntry, Usage};
         let entry = |name: &str, kind, rows, bytes, usage| TableEntry {
+            prunable: false,
             name: name.into(),
             kind,
             script: None,

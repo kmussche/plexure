@@ -187,6 +187,10 @@ fn row(ui: &mut Ui, entry: &TableEntry, may_change: bool) -> Option<TableAction>
                     format!("{} Delete", icons::CLEAR),
                     "Delete the table, with the files of its results",
                 ),
+                TableAction::Prune => (
+                    format!("{} Outdated", icons::CLEAR),
+                    "Delete the rows of other versions of the code, with their files",
+                ),
                 TableAction::Archive => (
                     "Archive".to_owned(),
                     "Put the records and drafts aside in tables of their own, which are kept",
@@ -232,6 +236,14 @@ pub(crate) fn dialog(app: &mut PlexureApp, ctx: &Context) {
             }
             ("Delete table", question, "Delete")
         }
+        TableAction::Prune => (
+            "Delete outdated rows",
+            format!(
+                "Delete the rows of other versions of the code from `{name}`, with their \
+                 files? This cannot be undone."
+            ),
+            "Delete",
+        ),
         TableAction::Archive => (
             "Archive table",
             format!(

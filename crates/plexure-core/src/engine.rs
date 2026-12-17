@@ -1595,6 +1595,12 @@ impl Engine {
         self.stored.refresh_table(node);
     }
 
+    /// Looks at what the database has of the nodes again, as something else
+    /// changed it.
+    pub fn refresh_stored(&mut self) {
+        self.refresh_all();
+    }
+
     fn refresh_all(&mut self) {
         self.read_annotations();
         // What is queried is the same with every choice.

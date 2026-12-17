@@ -56,6 +56,12 @@ pub enum DatabaseCommand {
         /// The name of the table, as `plexure database` lists it.
         table: String,
     },
+    /// Delete the rows of other versions of the code from the table of a node of
+    /// the file with `version="auto"`, with their files.
+    Prune {
+        /// The name of the table, as `plexure database` lists it.
+        table: String,
+    },
 }
 
 /// What can be done to the scopes of a file, named by their paths, such as

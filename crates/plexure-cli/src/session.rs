@@ -2446,7 +2446,7 @@ impl Session {
                 let said = match change.action {
                     TableAction::Archive => engine.archive_metadata(model),
                     TableAction::Migrate => engine.migrate_metadata(model),
-                    TableAction::Drop => Err(
+                    TableAction::Drop | TableAction::Prune => Err(
                         "what users entered is not deleted: archive the table of metadata, then \
                          its archived copy can be deleted"
                             .into(),
@@ -2460,6 +2460,14 @@ impl Session {
         let mut results =
             results_db::SqliteResults::open(&location.path)?.with_data(location.data.ok());
         match change.action {
+            TableAction::Prune => {
+                let said = results.prune_table(name, &shown, &others)?;
+                // There are fewer rows to be shown.
+                let mut state = self.lock();
+                state.shown.engine_mut().refresh_stored();
+                self.inner.publish(&mut state);
+                Ok(said)
+            }
             TableAction::Drop => results.drop_table(name, Some(&shown), &others),
             TableAction::Archive => results.archive_unused(name, Some(&shown), &others),
             TableAction::Migrate => {

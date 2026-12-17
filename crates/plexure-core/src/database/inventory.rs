@@ -4,6 +4,7 @@
 //! here from its name and the bookkeeping tables, never from its columns.
 
 use super::{
+    AUTO_VERSION, auto_version, encode,
     DISABLED_TABLE, JOBS_TABLE, METADATA_FORMATS, METADATA_TABLES, NOTES_TABLE, RECENT_TABLE, RESULT_TABLES, SCOPES_TABLE, decode,
     folder_name, table_name,
 };
@@ -91,6 +92,9 @@ pub enum TableAction {
     /// Make a table of metadata fit its model, see
     /// [`crate::Results::migrate_table`].
     Migrate,
+    /// Delete the rows of other versions of the code from the table of a node
+    /// with `version="auto"`, with their files.
+    Prune,
 }
 
 /// One table of the database.
@@ -109,14 +113,19 @@ pub struct TableEntry {
     /// no folder there.
     pub bytes: Option<u64>,
     pub usage: Usage,
+    /// Whether it may have rows of other versions of the code, see
+    /// [`TableAction::Prune`].
+    #[serde(default)]
+    pub prunable: bool,
 }
 
 impl TableEntry {
     /// What may be done to it.
     pub fn actions(&self) -> Vec<TableAction> {
-        use TableAction::{Archive, Drop, Migrate};
+        use TableAction::{Archive, Drop, Migrate, Prune};
         match (self.kind, self.usage) {
             // That is what clearing the node does.
+            (TableKind::Results, Usage::Current) if self.prunable => vec![Prune],
             (TableKind::Results, Usage::Current) => Vec::new(),
             (TableKind::Results | TableKind::Archived, _) => vec![Drop],
             (TableKind::Metadata, Usage::Current) => vec![Migrate, Archive],
@@ -132,7 +141,7 @@ impl TableEntry {
 
     /// Why `action` cannot be done to it, if it cannot.
     pub fn refusal(&self, action: TableAction) -> Option<String> {
-        use TableAction::{Archive, Drop, Migrate};
+        use TableAction::{Archive, Drop, Migrate, Prune};
         if self.actions().contains(&action) {
             return None;
         }
@@ -152,6 +161,10 @@ impl TableEntry {
                 "only the tables of metadata of the file shown can be migrated"
             }
             (Migrate, _) => "only tables of metadata can be migrated",
+            (Prune, _) => {
+                "only the table of a node with `version=\"auto\"` of the file shown has outdated \
+                 rows to delete"
+            }
         };
         Some(why.to_owned())
     }
@@ -193,6 +206,9 @@ pub struct Shown {
     pub nodes: BTreeSet<String>,
     /// The tables of its metadata, with the model of each.
     pub metadata: BTreeMap<String, String>,
+    /// The tables of its nodes with `version="auto"`: the column of the version
+    /// and what rows of the code as it is have there.
+    pub prunable: BTreeMap<String, (String, String)>,
 }
 
 impl Shown {
@@ -205,10 +221,22 @@ impl Shown {
         for node in graph.nodes().iter().filter(|n| n.storage.persist) {
             shown.nodes.insert(node.name.clone());
             // Also where the table cannot be used: it is still the node's.
-            if let Some(version) = &node.storage.version {
-                shown
-                    .results
-                    .insert(table_name(script, &node.name, version));
+            match node.storage.version.as_deref() {
+                Some(AUTO_VERSION) => {
+                    let table = super::table(graph, node.id, script);
+                    let version = auto_version(graph, node.id);
+                    if let (Ok(table), Ok(version)) = (table, version) {
+                        let column = format!("v:{}", encode(&node.name));
+                        shown.prunable.insert(table.name.clone(), (column, version));
+                        shown.results.insert(table.name);
+                    }
+                }
+                Some(version) => {
+                    shown
+                        .results
+                        .insert(table_name(script, &node.name, version));
+                }
+                None => {}
             }
         }
         for metadata in graph.metadata() {
@@ -254,6 +282,7 @@ pub fn classify(name: &str, known: &Bookkeeping, shown: Option<&Shown>) -> Table
         rows: 0,
         bytes: None,
         usage: Usage::Unused,
+        prunable: false,
     };
     // How a table which the graph shown does not use stands to it.
     let other = |script: Option<&String>| match (shown, script) {
@@ -283,6 +312,7 @@ pub fn classify(name: &str, known: &Bookkeeping, shown: Option<&Shown>) -> Table
             entry.node = Some(node.clone());
             entry.version = Some(version.clone());
         }
+        entry.prunable = shown.is_some_and(|shown| shown.prunable.contains_key(name));
         entry.usage = match shown {
             Some(shown) if shown.results.contains(name) => Usage::Current,
             Some(shown)

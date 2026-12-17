@@ -2110,6 +2110,15 @@ of it, and the path of the database file.
 **Tables.** There is one per script, node and version, named
 `<script>@<node>@<version>`, where `<script>` is the path of the script in its git
 repository, or else its full path. It has:
+- `version="auto"` is the version of the code: a digest of the code versions (see "Code
+  versions") of the node and of everything upstream (a `version` given by hand where a
+  node upstream has one), their return annotations, the wiring and the choices of the
+  parameters. It is used only when asked for. All such versions share a table, in which
+  the version is a column, and so is the digest of each file a parameter upstream names;
+  a change of the parameters upstream makes another table. A node with `pure=False`
+  upstream, or itself, keeps nothing and says so. In the Database panel ("Outdated") and
+  with `plexure database prune TABLE` the rows of other versions, and their files, are
+  deleted.
 - a column `p:<name>` per parameter upstream that can be given a value, with the name as in
   the user interface. Where inputs are bound conditionally (see "Conditional bindings"),
   upstream is that of every branch, and a column which only some branches have may be empty

@@ -1548,6 +1548,13 @@ pub(crate) fn database_info(app: &PlexureApp, id: NodeId) -> Option<String> {
     let graph = &app.snapshot.graph;
     let node = graph.node(id).filter(|n| n.storage.persist)?;
     let version = node.storage.version.as_deref().unwrap_or_default();
+    if version == plexure_core::database::AUTO_VERSION {
+        return Some(
+            "Results are kept in the database, by the code of this node and of everything \
+             upstream."
+                .to_owned(),
+        );
+    }
     let unversioned = unversioned(graph, id);
     let upstream = if unversioned.is_empty() {
         "All nodes upstream have a version.".to_owned()
