@@ -723,6 +723,39 @@ fn a_reload_takes_the_spare_worker_which_has_the_libraries() {
 }
 
 #[test]
+fn a_changed_file_computes_what_takes_it_again() {
+    let path = script(
+        "import pathlib\nimport plexure\n\n\
+         @plexure.node(cache=True)\n\
+         @plexure.bind(path=plexure.file(str(pathlib.Path(__file__).with_name('data'))))\n\
+         def read(path: pathlib.Path) -> str:\n    return path.read_text()\n\n\
+         @plexure.node()\n@plexure.bind(text=read)\ndef length(text: str) -> int:\n    return len(text)\n\n\
+         @plexure.node()\n\
+         @plexure.bind(path=plexure.file(str(pathlib.Path(__file__).with_name('log'))))\n\
+         def grows(path: pathlib.Path) -> int:\n    \
+         with path.open('a') as file:\n        file.write('x')\n    return path.stat().st_size\n",
+    );
+    std::fs::write(path.with_file_name("data"), "one").unwrap();
+    std::fs::write(path.with_file_name("log"), "").unwrap();
+    let session = session(&path);
+    let wait_for = |name: &str, text: &str| {
+        wait_until(&session, |s| {
+            matches!(node(s, name), NodeState::Done { output, .. } if output.text == text)
+        });
+    };
+    wait_for("length", "3");
+    std::fs::write(path.with_file_name("data"), "three").unwrap();
+    wait_for("length", "5");
+
+    // A node which writes the file it takes is not computed for ever.
+    let snapshot = wait_until(&session, |s| !s.storing.warnings.is_empty());
+    assert!(snapshot.storing.warnings.values().any(|w| w.contains("keeps changing")));
+    std::thread::sleep(Duration::from_millis(1500));
+    let written = std::fs::metadata(path.with_file_name("log")).unwrap().len();
+    assert!(written <= 4, "{written}");
+}
+
+#[test]
 fn changes_of_imported_project_modules_are_noticed() {
     let path = script(
         "import helper\nimport plexure\n\n\n@plexure.node()\ndef double(x: float) -> float:\n    return helper.FACTOR * x\n",

@@ -851,6 +851,41 @@ def video(pattern: str) -> str:
 
 ## Keeping results and jobs
 
+### What a result depends on
+
+Plexure takes a node to be **pure**, or at least predictable: called again with the same
+inputs, it returns the same. Say so where that is not so.
+
+- A node which **reads a file** takes it as a `pathlib.Path`. Plexure then looks at the
+  file: when it changes, the node and what takes from it are computed again, without a
+  reload, and what is in the cache for the old contents is not used. `plexure.file(path)`
+  is a parameter of such a path, called after the file. A path written in the body of
+  the function, or given as a `str`, is not seen. Nor are directories.
+- A node which would return something else another time, because it asks a server, reads
+  the clock or draws random numbers, is marked `@node(pure=False)`. (With a seed which
+  is a parameter, random numbers are predictable.)
+- A node which **acts** on the outside world is `@node(confirm=True)`, see "Actions".
+
+```python
+import pathlib
+import time
+from plexure import bind, file, node
+
+data = file(__file__)  # such as "measurements.csv"
+
+@node()
+@bind(path=data)
+def load(path: pathlib.Path) -> str:
+    return path.read_text()
+
+@node(pure=False)
+def now() -> float:
+    return time.time()
+```
+
+A node which writes the file it takes is computed a few times and then left alone, with a
+warning. Automatic jobs do not start over when a file changes.
+
 ### Cache and database
 
 A node's result is kept until a parameter it depends on changes (or the file is

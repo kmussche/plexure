@@ -33,6 +33,7 @@ mod memory;
 mod params;
 mod queue;
 mod runs;
+mod stamps;
 mod stored;
 use crate::recent::RecentValues;
 use crate::saved::SavedValue;
@@ -44,6 +45,7 @@ use crate::table::{Page, PageQuery};
 use crate::value::{Kind, Limits};
 use chosen::{Choice, Chosen};
 use contexts::{Context, Contexts, Overrides};
+pub use stamps::FileStamps;
 pub use contexts::{FIRST_HIDDEN_CONTEXT, Priority};
 use demand::Demand;
 pub use instances::{ContextId, ROOT};
@@ -285,6 +287,7 @@ pub struct Engine {
     /// not to.
     without_browsers: bool,
     memory: Memory,
+    stamps: stamps::Stamps,
     flushes: Flushes,
     stored: Stored,
     /// About the results of nodes and the database.
@@ -2553,6 +2556,67 @@ impl Engine {
         }
     }
 
+    /// The path `param` names in `context`, if it is of a path.
+    fn file_of(&self, context: ContextId, graph: &Graph, param: ParamKey) -> Option<String> {
+        match graph.parameter_kind(param)? {
+            Kind::Value(crate::value::ValueType::Path) => self.resolved_in(context, param),
+            _ => None,
+        }
+    }
+
+    /// Keys results by what `stamps` says of the files which parameters of
+    /// paths name.
+    pub fn set_file_stamps(&mut self, stamps: Box<dyn FileStamps>) {
+        self.stamps.set_source(stamps);
+    }
+
+    /// Looks at the files parameters name again, and computes what takes one
+    /// which changed. Says whether any did.
+    pub fn check_files(&mut self) -> bool {
+        let changed = self.stamps.refresh();
+        for path in &changed {
+            let found: Vec<_> = self
+                .contexts
+                .ids()
+                .into_iter()
+                .map(|context| {
+                    let graph = self.chosen.graph(context);
+                    let nodes: BTreeSet<NodeId> = graph
+                        .nodes()
+                        .iter()
+                        .filter(|node| {
+                            graph.parameter_set(node.id).iter().any(|&param| {
+                                self.file_of(context, graph, param).as_ref() == Some(path)
+                            })
+                        })
+                        .map(|node| node.id)
+                        .collect();
+                    (context, nodes)
+                })
+                .filter(|(_, nodes)| !nodes.is_empty())
+                .collect();
+            let underway = found.iter().any(|(_, nodes)| {
+                (self.runs.active()).any(|run| !run.stale && nodes.contains(&run.node))
+            });
+            if self.stamps.recompute(path, underway) {
+                for (context, nodes) in found {
+                    self.let_go(context, nodes);
+                }
+            } else {
+                for node in found.into_iter().flat_map(|(_, nodes)| nodes) {
+                    let why = format!(
+                        "`{path}` keeps changing while it is read: not computed again for that"
+                    );
+                    self.warnings.insert(node, why);
+                }
+            }
+        }
+        if !changed.is_empty() {
+            self.schedule();
+        }
+        !changed.is_empty()
+    }
+
     /// Has the worker drop those of `runs` which are neither shown nor stored.
     fn forget_unused(&mut self, mut runs: Vec<RunId>) {
         runs.sort_unstable();
@@ -2620,6 +2684,15 @@ impl Engine {
                     key.data.push((source, database::digest(&data)));
                 }
                 _ => complete = false,
+            }
+        }
+        // What a `confirm` node does is not done again because a file changed.
+        if self.graph.node(node).is_some_and(|n| !n.confirm) {
+            for &(param, _) in &key.params {
+                let stamp = self.file_of(context, graph, param);
+                if let Some(stamp) = stamp.and_then(|path| self.stamps.of(&path)) {
+                    key.data.push((DataSource::File(param), stamp));
+                }
             }
         }
         // What a run displays is only there if the function is called.

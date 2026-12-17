@@ -20,7 +20,7 @@ use plexure_core::job::{
 };
 use plexure_core::journal::{JournalQuery, JournalReply};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
-use plexure_core::{
+use plexure_core::{FileStamps, 
     ImageContent,
     Confirmation, ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, ContextSnapshot,
     DEFAULT_MAX_RUNS, DataReply, Demand, DirQuery, DocQuery, Engine, FileDoc, FileReply, FrameData,
@@ -77,6 +77,20 @@ impl Drop for Worker {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// How often the files which parameters name are looked at.
+const CHECK_FILES_EVERY: Duration = Duration::from_millis(500);
+
+/// Tells files apart by when they were written and how long they are.
+struct DiskStamps;
+
+impl FileStamps for DiskStamps {
+    fn stamp(&self, path: &str) -> Option<String> {
+        let meta = std::fs::metadata(path).ok().filter(|meta| meta.is_file())?;
+        let written = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some(format!("{}:{}", written.as_nanos(), meta.len()))
     }
 }
 
@@ -591,6 +605,7 @@ impl State {
         // Apart from the runs of the other files, and below those of browsers.
         self.next_engine += 1;
         engine.number_from(self.next_engine << 32);
+        engine.set_file_stamps(Box::new(DiskStamps));
         if self.awaiting_restore {
             engine.hold();
         }
@@ -967,7 +982,26 @@ impl Session {
             }),
         };
         session.reload();
+        session.watch_files();
         session
+    }
+
+    /// Computes again what takes a file which changed, for as long as there
+    /// is a handle to the session.
+    fn watch_files(&self) {
+        let session = Arc::downgrade(&self.inner);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(CHECK_FILES_EVERY);
+                let Some(inner) = session.upgrade() else {
+                    return;
+                };
+                let mut state = inner.lock();
+                if state.shown.engine_mut().check_files() {
+                    inner.publish(&mut state);
+                }
+            }
+        });
     }
 
     /// Brings back where an earlier session was. Only the first call does anything,
@@ -3833,6 +3867,11 @@ impl Inner {
             // What the driver handles, of the worker of a file kept.
             Some(Ok(event)) if running => {
                 let now = state.now();
+                // While the run which is over still counts as underway, so
+                // that what it wrote to a file it takes is told apart.
+                if matches!(event, Event::Done { .. } | Event::Failed { .. }) {
+                    computed(&mut state, &parked).engine_mut().check_files();
+                }
                 match computed(&mut state, &parked).driver.event(event, now) {
                     Handled::Changed => {}
                     Handled::Answer {

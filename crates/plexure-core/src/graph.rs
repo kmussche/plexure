@@ -462,6 +462,10 @@ pub struct Node {
     /// The user has to confirm every call of its function.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm: bool,
+    /// It does not follow from what it takes (`pure=False`): nothing of it, or
+    /// of what takes from it, is kept over a reload.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub impure: bool,
     /// Only computed once something shows or needs its result.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lazy: bool,
@@ -505,6 +509,7 @@ impl Node {
             browser: false,
             worker: None,
             confirm: false,
+            impure: false,
             lazy: false,
             disabled: false,
             view: None,

@@ -2771,6 +2771,7 @@ struct NodeDecorator {
     confirm: bool,
     lazy: bool,
     disable: bool,
+    pure: bool,
     storage: Storage,
 }
 
@@ -3517,6 +3518,7 @@ fn register(py: Python<'_>, declared: Arc<Declaration>, name: String) -> PyResul
     node.confirm = settings.confirm;
     node.lazy = settings.lazy;
     node.disabled = settings.disable;
+    node.impure = !settings.pure;
     node.storage = storage.clone();
     node.stored_as = stored_as;
     node.image = spec.cloned();
@@ -3768,7 +3770,7 @@ fn stable_repr(value: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
 /// result (or the `cache_size` last used) is kept in memory, and with `persist` every
 /// result is kept in a database, for which the `version` is needed.
 #[pyfunction]
-#[pyo3(signature = (*, browser=false, cache=false, cache_size=None, persist=None, version=None, confirm=false, lazy=false, worker=None, disable=false))]
+#[pyo3(signature = (*, browser=false, cache=false, cache_size=None, persist=None, version=None, confirm=false, lazy=false, worker=None, disable=false, pure=true))]
 #[allow(clippy::too_many_arguments)]
 fn node(
     browser: bool,
@@ -3780,6 +3782,7 @@ fn node(
     lazy: bool,
     worker: Option<String>,
     disable: bool,
+    pure: bool,
 ) -> PyResult<NodeDecorator> {
     if let Some(name) = &worker {
         if name.trim().is_empty() {
@@ -3806,6 +3809,11 @@ fn node(
             "persist cannot be used with browser=True",
         ));
     }
+    if persist && !pure {
+        return Err(PyValueError::new_err(
+            "persist cannot be used with pure=False: what such a node returns is not to be kept",
+        ));
+    }
     let cache_size = self::cache_size(cache_size)?;
     if cache_size.is_some() && !cache {
         return Err(PyValueError::new_err("cache_size needs cache=True"));
@@ -3823,6 +3831,7 @@ fn node(
         confirm,
         lazy,
         disable,
+        pure,
         storage,
     })
 }

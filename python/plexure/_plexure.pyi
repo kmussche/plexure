@@ -116,6 +116,7 @@ def node(
     lazy: bool = False,
     worker: str | None = None,
     disable: bool = False,
+    pure: bool = True,
 ) -> _NodeDecorator:
     """Turn a function into a node of the global compute graph.
 
@@ -152,6 +153,10 @@ def node(
     With ``disable=True`` it is not computed, and neither is what takes its
     result; this cannot be undone in the UI or on the command line, where a node
     without it can be disabled and enabled.
+
+    A node is taken to return the same for the same inputs. With ``pure=False``
+    (it asks a server, reads the clock, draws random numbers without a seed)
+    nothing of it, or of what takes from it, is kept over a reload.
     """
 
 class _Query:

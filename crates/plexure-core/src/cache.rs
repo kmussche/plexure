@@ -63,7 +63,8 @@ impl Value {
 pub struct Key {
     pub params: Vec<(ParamKey, Value)>,
     /// A digest of the stored results of each node in [`Graph::history_set`], and
-    /// of the tables of metadata in [`Graph::table_set`].
+    /// of the tables of metadata in [`Graph::table_set`]; the stamps of the
+    /// files which parameters upstream name.
     pub data: Vec<(DataSource, String)>,
 }
 
@@ -72,6 +73,8 @@ pub struct Key {
 pub enum DataSource {
     Query(NodeId),
     Table { table: MetadataId, all: bool },
+    /// The file a parameter of a path names.
+    File(ParamKey),
 }
 
 impl Key {

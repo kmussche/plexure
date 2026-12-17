@@ -2029,6 +2029,26 @@ part of it either (the graph has that). Where what code refers to cannot be told
 A value made at the top of the file is versioned by the statements which make it, not by
 what it is.
 
+### What results depend on
+A node is taken to return the same for the same inputs. What it takes from outside is
+part of what its result is kept by:
+- **Files.** Of every parameter upstream of type `pathlib.Path` whose value names a file,
+  the modification time and size of the file are part of the key of the result (not of
+  `confirm` nodes, which do not act again because a file changed). The session looks at
+  these files twice a second, and before it takes the result of a run: a changed file
+  computes what takes it again, in every context. `plexure.file(path)` makes a parameter
+  of a path, called after it, with it as default. Relative paths are relative to the
+  directory Plexure runs in. A path written in a function, a `str`, a directory and
+  anything remote are not seen.
+- **A file which keeps changing** while what reads it is computed (a node writing the
+  file it takes) computes it again twice, then no more; the node has a warning.
+- **`@node(pure=False)`** says the result does not follow from what the node takes:
+  nothing of it, or of what takes from it, is kept over a reload. It cannot be combined
+  with `persist`.
+- A `version` given by hand says when stored results (`persist`) change: the files do not
+  make a stored row outdated then.
+- Automatic jobs do not start over when a file changes.
+
 ### Memory cache
 Any result can be cached, of any type, also one that does not match the annotation.
 

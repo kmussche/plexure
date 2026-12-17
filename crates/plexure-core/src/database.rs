@@ -314,7 +314,8 @@ impl Table {
                 Source::Version(version) => Some(version),
                 Source::Data(DataSource::Query(node)) => digests.get(node),
                 // Those of the current values cannot be told by.
-                Source::Data(DataSource::Table { .. }) => None,
+                // Not columns: who gives a version says when results change.
+                Source::Data(DataSource::Table { .. } | DataSource::File(_)) => None,
             };
             *cell != Cell::Null && now.is_some_and(|now| *cell != Cell::Text(now.clone()))
         })

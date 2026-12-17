@@ -23,6 +23,7 @@ prints it, and the UI has it under Help.
 
 import json as _json
 import os as _os
+import pathlib as _pathlib
 import subprocess as _subprocess
 import sys as _sys
 
@@ -90,6 +91,7 @@ __all__ = [
     "clear_graph",
     "conditional",
     "display",
+    "file",
     "graph",
     "image",
     "job",
@@ -107,6 +109,20 @@ __all__ = [
     "version",
     "view",
 ]
+
+
+def file(path: str | _os.PathLike[str]) -> Parameter[_pathlib.Path]:
+    """A file a node reads: ``bind(path=plexure.file("data.csv"))``.
+
+    It is a :class:`Parameter` of type ``pathlib.Path`` called after the file, with
+    it as its default, so it can be pointed at another file. The node is computed
+    again when the file changes, as for every ``pathlib.Path`` which names one.
+    Relative paths are relative to where Plexure was started. For several nodes
+    reading one file, call this once and bind them all to what it returns.
+    """
+    return Parameter[_pathlib.Path](
+        _os.fspath(path), default=_pathlib.Path(path), path_type="file"
+    )
 
 
 def graph() -> dict:

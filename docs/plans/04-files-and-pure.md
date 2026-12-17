@@ -28,3 +28,13 @@ binding.
 
 ## Docs
 Guide, specification, whitepaper (what keys are made of), an example.
+
+## Done
+- `plexure.file` is a parameter of a path with the file as its default, not a fixed
+  binding: a new kind of binding was not worth it, and the file can be changed in the UI.
+- Stored results with a `version` given by hand do not record the files (that version
+  says when they change), so that existing tables stay as they are; `version="auto"`
+  records them.
+- A node writing the file it takes would be computed for ever: after two changes in a
+  row during runs, changes are ignored and the node warns.
+- Automatic jobs do not start over when a file changes.
