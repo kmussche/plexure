@@ -27,3 +27,11 @@ Engine and session tests, pytest.
 
 ## Docs
 Guide, specification, architecture, a decision record, an example.
+
+## Done
+- No list of the classes an object refers to is made: the code version of a node has
+  the project modules it uses, so a changed class is a changed version.
+- The session, not the driver, moves the objects, before the graph is replaced, with a
+  request of its own (`Adopt`) which also makes what is shown of a result.
+- Results of named workers are not kept, as their processes go with the old graph.
+- The reload waits at most 5 seconds for the objects.

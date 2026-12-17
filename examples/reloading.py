@@ -12,10 +12,13 @@ Choose "Reload automatically" in the session settings (⚙) and save this file:
    also without a reload.
 2. `started` reads the clock, so it is computed anew on every reload.
 3. A comment or a docstring changed is not a change of a node's code.
+4. `squares` is kept in memory, also over reloads: it is computed again (a second
+   later) only when its own code changes.
 """
 
 import datetime
 import pathlib
+import time
 
 import plexure
 
@@ -26,6 +29,12 @@ source = plexure.file(__file__)
 @plexure.bind(path=source)
 def lines(path: pathlib.Path) -> int:
     return len(path.read_text().splitlines())
+
+
+@plexure.node(cache=True)
+def squares(n: int = 100) -> list:
+    time.sleep(1)
+    return [i * i for i in range(n)]
 
 
 @plexure.node(pure=False)

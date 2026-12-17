@@ -888,8 +888,7 @@ warning. Automatic jobs do not start over when a file changes.
 
 ### Cache and database
 
-A node's result is kept until a parameter it depends on changes (or the file is
-reloaded). With `@node(cache=True)` every result is kept in memory, by the values of all
+A node's result is kept until a parameter it depends on changes. With `@node(cache=True)` every result is kept in memory, by the values of all
 parameters upstream; `cache_size=10` keeps only the 10 last used. With
 `@node(persist=True, version="1")` every result is also kept in a database, across reloads
 and restarts.
@@ -913,7 +912,16 @@ def expensive(n: int = 1000) -> int:
 - Keep a function's result only if it follows from the parameters: one reading files or
   using random numbers may show an old result.
 - The objects themselves are kept, not copies: do not change inputs in place.
-- A successful reload empties the cache. Failures are not kept.
+- **A reload keeps the cache** of a node whose code, and that of everything upstream of
+  it, is the same and wired the same, and whose files are unchanged: it is not computed
+  again. **So a node reading something it was not told about (see "What a result depends
+  on") shows its old result after saving the file, until 🔄 "Recompute".** Declare the
+  file with `plexure.file`, or say `pure=False`.
+- What is kept over a reload is copied into a new Python process: plain values,
+  containers of them, pydantic models, NumPy arrays, data frames and PIL images, up to
+  256 MiB a result. Anything else (a figure, a model of a library, an open connection) is
+  computed again, as are the results of nodes with `worker=`, `confirm=True` or
+  `pure=False`, and of what takes from the last two. Failures are not kept.
 - The "…" menu of such a node's row says whether the result was "computed" or came from
   the "cache" or the "database". Its 🔄 "Recompute" computes the node and everything
   downstream of it again, replacing what is kept; 🗑 "Clear stored results" removes all

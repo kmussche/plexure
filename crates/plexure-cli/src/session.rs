@@ -20,7 +20,7 @@ use plexure_core::job::{
 };
 use plexure_core::journal::{JournalQuery, JournalReply};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
-use plexure_core::{FileStamps, 
+use plexure_core::{Carried, FileStamps, 
     ImageContent,
     Confirmation, ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, ContextSnapshot,
     DEFAULT_MAX_RUNS, DataReply, Demand, DirQuery, DocQuery, Engine, FileDoc, FileReply, FrameData,
@@ -78,6 +78,22 @@ impl Drop for Worker {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// How long a reload waits for the old worker to give what is kept in memory.
+const HANDOVER_GRACE: Duration = Duration::from_secs(5);
+
+/// The ids of the exports of a handover, apart from those of the driver.
+const HANDOVER_IDS: u64 = 1 << 62;
+
+/// What is on its way from the worker being replaced to the next one.
+#[derive(Default)]
+struct Handover {
+    /// Asked of the old worker, by the id of the export.
+    asked: BTreeMap<u64, Vec<Carried>>,
+    /// Arrived, with the encoded object.
+    arrived: Vec<(Vec<Carried>, String)>,
+    next: u64,
 }
 
 /// How often the files which parameters name are looked at.
@@ -509,6 +525,7 @@ struct State {
     spare: Option<Spare>,
     /// What the last load of each file said a spare is to import.
     preloads: BTreeMap<PathBuf, Preload>,
+    handover: Handover,
     /// Whether that load replaced one whose files had changed, which watching
     /// does only once in a row: else saving again and again could keep the
     /// file from ever being loaded.
@@ -3665,6 +3682,77 @@ impl Inner {
         (state, go_on)
     }
 
+    /// Before the graph shown is replaced by `graph`, that of worker `id`:
+    /// copies what is kept in memory and holds for `graph` too from the old
+    /// worker to that one, taking no longer than [`HANDOVER_GRACE`]. Says, like
+    /// [`Self::wind_down`], whether the graph is to be replaced still.
+    fn hand_over<'a>(
+        &self,
+        mut state: MutexGuard<'a, State>,
+        id: u64,
+        graph: &Graph,
+    ) -> (MutexGuard<'a, State>, bool) {
+        if state.source.file() != state.shown.path() {
+            return (state, true);
+        }
+        let Some(old) = &state.shown.worker else {
+            return (state, true);
+        };
+        let (old_id, old_requests) = (old.id, old.requests.clone());
+        let mut kept: BTreeMap<RunId, Vec<Carried>> = BTreeMap::new();
+        for carried in state.shown.engine().kept_for(graph) {
+            kept.entry(carried.run()).or_default().push(carried);
+        }
+        state.handover.arrived.clear();
+        state.handover.asked.clear();
+        // The most recently computed first, should the time not be enough.
+        for (run, carried) in kept.into_iter().rev() {
+            state.handover.next += 1;
+            let export = HANDOVER_IDS + state.handover.next;
+            if old_requests
+                .send(Request::Export { id: export, run })
+                .is_ok()
+            {
+                state.handover.asked.insert(export, carried);
+            }
+        }
+        let still = move |s: &State| {
+            s.loading.as_ref().is_some_and(|w| w.id == id)
+                && s.shown.worker.as_ref().map(|w| w.id) == Some(old_id)
+        };
+        let waiting = |s: &mut State| still(s) && !s.handover.asked.is_empty();
+        let (mut state, _) = self
+            .changed
+            .wait_timeout_while(state, HANDOVER_GRACE, waiting)
+            .unwrap_or_else(|e| e.into_inner());
+        let go_on = still(&state);
+        state.handover.asked.clear();
+        let arrived = std::mem::take(&mut state.handover.arrived);
+        if !go_on {
+            if state.shown.worker.as_ref().map(|w| w.id) == Some(old_id) {
+                state.shown.engine_mut().reload_abandoned();
+                self.publish(&mut state);
+            }
+            return (state, false);
+        }
+        let mut carried = Vec::new();
+        for (entries, data) in arrived {
+            let (Some(first), Some(new)) = (entries.first(), &state.loading) else {
+                continue;
+            };
+            let adopt = Request::Adopt {
+                run: first.run(),
+                node: first.node.0,
+                data,
+            };
+            if new.requests.send(adopt).is_ok() {
+                carried.extend(entries);
+            }
+        }
+        state.shown.engine_mut().carry_over(carried);
+        (state, true)
+    }
+
     /// What a retired worker says: only that its runs are over matters.
     fn retired(&self, state: &mut State, id: u64, event: Option<Result<Event, String>>) {
         let is = |c: &Computed| c.worker.as_ref().is_some_and(|w| w.id == id);
@@ -3781,6 +3869,18 @@ impl Inner {
             }
             return;
         }
+        if let Some(Ok(Event::Export { id, data })) = &event
+            && *id >= HANDOVER_IDS
+        {
+            // One which cannot be sent is computed again.
+            if let Some(carried) = state.handover.asked.remove(id) {
+                if let Ok(data) = data {
+                    state.handover.arrived.push((carried, data.clone()));
+                }
+                self.changed.notify_all();
+            }
+            return;
+        }
         // Only a graph which is going to be shown stops what is underway: a
         // reload which fails leaves the old one as it was.
         if matches!(event, Some(Ok(Event::Loaded { .. })))
@@ -3804,8 +3904,13 @@ impl Inner {
             };
             match graph.build() {
                 Ok(graph) => {
-                    let (back, go_on) = self.wind_down(state, id);
+                    let (back, mut go_on) = self.wind_down(state, id);
                     state = back;
+                    if go_on {
+                        let (back, still) = self.hand_over(state, id, &graph);
+                        state = back;
+                        go_on = still;
+                    }
                     if go_on {
                         self.loaded(&mut state, graph, browser, sources, jobs);
                         if let Some(path) = state.source.file() {

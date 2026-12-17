@@ -11,8 +11,8 @@ use crate::annotations;
 use crate::cache::{DataSource, Key, Value};
 use crate::graph::Query;
 use crate::graph::{
-    Binding, BranchSource, Conditional, Graph, MetadataId, NodeId, ParamId, ParamKey, PersistMode,
-    ResultKind,
+    Binding, BranchSource, Conditional, Graph, MetadataId, Node, NodeId, ParamId, ParamKey,
+    PersistMode, ResultKind,
 };
 use crate::protocol::QueryData;
 use crate::table;
@@ -579,85 +579,18 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         return Err(format!("two parameters upstream are named `{name}`"));
     }
 
-    // The node and everything upstream of it, in an order of their own.
-    let mut nodes: Vec<_> = upstream.iter().copied().chain([node]).collect();
-    nodes.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut made_of = Vec::new();
-    for n in &nodes {
-        let mut inputs = Vec::new();
-        for (i, input) in n.inputs.iter().enumerate() {
-            // What a node reports and when it stops do not change what it returns.
-            if matches!(
-                input.binding,
-                Binding::Progress | Binding::Cancel | Binding::Run
-            ) {
-                continue;
-            }
-            let bound = match input.binding {
-                Binding::Node { node } => {
-                    json!({"node": graph.node(node).map(|n| n.name.as_str())})
-                }
-                Binding::Query {
-                    node,
-                    what: Query::History,
-                } => {
-                    json!({"query": graph.node(node).map(|n| n.name.as_str())})
-                }
-                Binding::Table { table, all } => json!({
-                    "table": graph.table(table).map(|t| t.name.as_str()),
-                    "all": all,
-                }),
-                Binding::Parameter { parameter } => parameter_of(graph, parameter),
-                Binding::Setter { parameter } => json!({
-                    "setter": graph.parameter(parameter).map(|p| p.display_name())
-                }),
-                Binding::Conditional(ref c) => conditional_of(graph, c),
-                Binding::Implicit
-                | Binding::Progress
-                | Binding::Cancel
-                | Binding::Run
-                | Binding::Parameters
-                | Binding::Unconnected => Json::Null,
-            };
-            // What the function gets which no column says.
-            let fixed = graph
-                .input_parameter(n.id, i)
-                .is_some_and(|key| graph.parameter_kind(key).is_none());
-            let default = match input.default.as_ref().filter(|_| fixed) {
-                None => Json::Null,
-                Some(default) => Json::String(default.repr.clone().ok_or_else(|| {
-                    format!(
-                        "the default of `{}.{}` cannot be compared: only None, bool, int, \
-                         float, str, bytes, enum members and tuples of these can",
-                        n.name, input.name
-                    )
-                })?),
-            };
-            let mut entry = json!({"name": input.name, "bound": bound, "default": default});
-            // Only when there is one, so that other fingerprints stay as they were.
-            if let Some(transform) = &input.transform {
-                entry["transform"] = Json::String(transform.text.clone());
-            }
-            // What the node it takes is computed with, which no column says.
-            if !input.overrides.is_empty() {
-                let overrides = input.overrides.iter().map(|o| {
-                    let name = graph.parameter_label(o.key);
-                    (name, Json::String(o.value.clone()))
-                });
-                entry["overrides"] = Json::Object(overrides.collect());
-            }
-            inputs.push(entry);
+    let mut made_of = made_of(graph, &upstream, node)?;
+    // The library which wrote the stored files reads them; only said when it is
+    // not Polars, so that other fingerprints stay as they were.
+    if table::OTHER_DATAFRAMES.contains(&node.returns.as_str()) {
+        for entry in made_of.iter_mut().filter(|e| e["node"] == node.name.as_str()) {
+            entry["returns"] = Json::String(node.returns.clone());
         }
-        inputs.sort_by_key(|input| input["name"].to_string());
-        let mut entry = json!({"node": n.name, "inputs": inputs});
-        // The library which wrote the stored files reads them; only said when it
-        // is not Polars, so that other fingerprints stay as they were.
-        if n.id == id && table::OTHER_DATAFRAMES.contains(&n.returns.as_str()) {
-            entry["returns"] = Json::String(n.returns.clone());
-        }
-        made_of.push(entry);
     }
 
+    // In the order of the fingerprint.
+    let mut nodes: Vec<_> = upstream.iter().copied().chain([node]).collect();
+    nodes.sort_by(|a, b| a.name.cmp(&b.name));
     let mut columns = Vec::new();
     let mut sources = Vec::new();
     let mut fields = Vec::new();
@@ -754,6 +687,127 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         fingerprint: Json::Array(made_of).to_string(),
         fields,
     })
+}
+
+/// How `node` and everything `upstream` of it are wired, ordered by name: what
+/// each input is bound to, and what it gets which no value of a parameter says.
+/// Fails for a default which cannot be compared.
+fn made_of(graph: &Graph, upstream: &[&Node], node: &Node) -> Result<Vec<Json>, String> {
+    // The node and everything upstream of it, in an order of their own.
+    let mut nodes: Vec<_> = upstream.iter().copied().chain([node]).collect();
+    nodes.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut made_of = Vec::new();
+    for n in &nodes {
+        let mut inputs = Vec::new();
+        for (i, input) in n.inputs.iter().enumerate() {
+            // What a node reports and when it stops do not change what it returns.
+            if matches!(
+                input.binding,
+                Binding::Progress | Binding::Cancel | Binding::Run
+            ) {
+                continue;
+            }
+            let bound = match input.binding {
+                Binding::Node { node } => {
+                    json!({"node": graph.node(node).map(|n| n.name.as_str())})
+                }
+                Binding::Query {
+                    node,
+                    what: Query::History,
+                } => {
+                    json!({"query": graph.node(node).map(|n| n.name.as_str())})
+                }
+                Binding::Table { table, all } => json!({
+                    "table": graph.table(table).map(|t| t.name.as_str()),
+                    "all": all,
+                }),
+                Binding::Parameter { parameter } => parameter_of(graph, parameter),
+                Binding::Setter { parameter } => json!({
+                    "setter": graph.parameter(parameter).map(|p| p.display_name())
+                }),
+                Binding::Conditional(ref c) => conditional_of(graph, c),
+                Binding::Implicit
+                | Binding::Progress
+                | Binding::Cancel
+                | Binding::Run
+                | Binding::Parameters
+                | Binding::Unconnected => Json::Null,
+            };
+            // What the function gets which no column says.
+            let fixed = graph
+                .input_parameter(n.id, i)
+                .is_some_and(|key| graph.parameter_kind(key).is_none());
+            let default = match input.default.as_ref().filter(|_| fixed) {
+                None => Json::Null,
+                Some(default) => Json::String(default.repr.clone().ok_or_else(|| {
+                    format!(
+                        "the default of `{}.{}` cannot be compared: only None, bool, int, \
+                         float, str, bytes, enum members and tuples of these can",
+                        n.name, input.name
+                    )
+                })?),
+            };
+            let mut entry = json!({"name": input.name, "bound": bound, "default": default});
+            // Only when there is one, so that other fingerprints stay as they were.
+            if let Some(transform) = &input.transform {
+                entry["transform"] = Json::String(transform.text.clone());
+            }
+            // What the node it takes is computed with, which no column says.
+            if !input.overrides.is_empty() {
+                let overrides = input.overrides.iter().map(|o| {
+                    let name = graph.parameter_label(o.key);
+                    (name, Json::String(o.value.clone()))
+                });
+                entry["overrides"] = Json::Object(overrides.collect());
+            }
+            inputs.push(entry);
+        }
+        inputs.sort_by_key(|input| input["name"].to_string());
+        let entry = json!({"node": n.name, "inputs": inputs});
+        made_of.push(entry);
+    }
+
+    Ok(made_of)
+}
+
+/// Tells what `node` computes apart from what a node of the same name computed
+/// before the file was loaded again: the code versions of it and of everything
+/// upstream, and how they are wired. `None` if nothing of it is to be kept over
+/// that: one of them is not pure (`pure=False`), acts (`confirm`) or has no
+/// version.
+pub fn lineage(graph: &Graph, id: NodeId) -> Option<String> {
+    let graph = &graph.all_branches();
+    let node = graph.node(id)?;
+    let upstream: Vec<_> = graph
+        .upstream_nodes(id)
+        .into_iter()
+        .filter_map(|n| graph.node(n))
+        .collect();
+    let mut versions = Vec::new();
+    for n in upstream.iter().copied().chain([node]) {
+        if n.impure || n.confirm {
+            return None;
+        }
+        // One given by hand says when results change, whatever the code does.
+        let version = n.storage.version.as_ref().or(n.code.as_ref())?;
+        // What is kept of the output depends on these, also with a version given
+        // by hand.
+        versions.push((n.name.as_str(), version, &n.returns, format!("{:?}", n.view)));
+    }
+    versions.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    // What the choices of a parameter are, as values are kept by position.
+    let choices: Vec<_> = graph
+        .parameter_set(id)
+        .iter()
+        .filter_map(|&key| match graph.parameter_kind(key)? {
+            crate::value::Kind::Choice(choices) => {
+                Some(json!([graph.parameter_label(key), choices.options, choices.multiple]))
+            }
+            crate::value::Kind::Value(_) => None,
+        })
+        .collect();
+    let made_of = made_of(graph, &upstream, node).ok()?;
+    Some(json!({"versions": versions, "wired": made_of, "choices": choices}).to_string())
 }
 
 /// The name of the table of `version` of the node `node` of the script `script`.

@@ -24,6 +24,7 @@ use crate::protocol::{
 use crate::table::is_dataframe;
 
 mod annotating;
+mod carry;
 mod chosen;
 mod contexts;
 mod demand;
@@ -45,6 +46,7 @@ use crate::table::{Page, PageQuery};
 use crate::value::{Kind, Limits};
 use chosen::{Choice, Chosen};
 use contexts::{Context, Contexts, Overrides};
+pub use carry::Carried;
 pub use stamps::FileStamps;
 pub use contexts::{FIRST_HIDDEN_CONTEXT, Priority};
 use demand::Demand;
@@ -287,6 +289,9 @@ pub struct Engine {
     /// not to.
     without_browsers: bool,
     memory: Memory,
+    /// What was kept in memory for the graph before the next one, to be kept
+    /// for that too.
+    carried: Vec<Carried>,
     stamps: stamps::Stamps,
     flushes: Flushes,
     stored: Stored,
@@ -1739,6 +1744,7 @@ impl Engine {
             self.params.seed(self.chosen.graph(ROOT), saved);
         }
         self.forget_stored();
+        self.take_over();
         self.refresh_all();
         self.schedule();
         self.restore_selections(&selected);

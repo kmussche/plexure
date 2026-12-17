@@ -196,6 +196,14 @@ pub enum Request {
     /// Sent to a worker in a browser: what an exported result of another one
     /// encodes, to be used as the result of `run`.
     Import { run: RunId, data: String },
+    /// The result of `run` of `node`, which the worker before this one had,
+    /// encoded as by [`Request::Export`]: it is there as if this one had
+    /// computed it. Only said if that fails ([`Event::NotAdopted`]).
+    Adopt {
+        run: RunId,
+        node: usize,
+        data: String,
+    },
     /// Fetch rows of the data frame a run returned; answered with [`Event::Page`].
     Page { id: u64, query: PageQuery },
     /// Fetch the `columns` of the row which was selected; answered with
@@ -385,6 +393,11 @@ pub enum Event {
     Export {
         id: u64,
         data: Result<String, String>,
+    },
+    /// A [`Request::Adopt`] which failed.
+    NotAdopted {
+        run: RunId,
+        error: String,
     },
     /// The answer to [`Request::Page`].
     Page {

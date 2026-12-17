@@ -2054,9 +2054,20 @@ Any result can be cached, of any type, also one that does not match the annotati
 
 - With `cache_size` the least recently used result is dropped to make room.
 - Results with figures are also stored by the theme they are drawn in (see "Plots").
-- The cache is emptied by a successful reload, by shutting down the session and when the
-  worker exits. A file that fails to import keeps the previous graph and its cache.
-  Sessions of files which are not shown keep theirs.
+- The cache is emptied by shutting down the session and when the worker exits. A file
+  that fails to import keeps the previous graph and its cache. Sessions of files which are
+  not shown keep theirs.
+- A successful reload keeps the results which still hold, and drops the others. A result
+  holds if its node is still `cache=True`; the node and everything upstream of it have the
+  same code version (or the same `version` given by hand) and return annotation and are
+  wired the same; the choices of its parameters are the same; none of them is
+  `pure=False` or `confirm=True`; and neither the node nor its new version has a named
+  worker. It is found again, as before, by the values of the parameters and by the digests
+  of files, history and records.
+- The object is copied from the old worker to the new one, encoded as between named
+  workers, so only the types that allows are kept, and shared objects become copies. What
+  cannot be encoded or decoded is computed again. The reload waits at most 5 seconds for
+  the old worker to hand results over.
 - Browser nodes computed in the browser have a cache in each tab, emptied together with the
   tab's Python.
 - The objects themselves are kept, not copies. A node that changes an input in place

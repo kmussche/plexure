@@ -2120,6 +2120,8 @@ class Worker:
             self.plugin_request(request)
         elif op == "export":
             self.export(request)
+        elif op == "adopt":
+            self.adopt(request["run"], request["node"], request["data"])
         elif op == "import":
             self.import_result(request["run"], request["data"])
         elif op == "cancel":
@@ -2736,6 +2738,24 @@ class Worker:
         self.send({"event": "plugin", "id": request["id"], "content": result}, data)
 
     def report(self, run, result, output, table, images, tree) -> None:
+        self.keep(run, result, output, table, images, tree)
+        self.send({"event": "done", "run": run, "output": output})
+
+    def adopt(self, run: int, node: int, data: str) -> None:
+        """Takes the result the worker before this one had as that of ``run``,
+        for what is shown of it. On the thread which reads requests, so that it
+        is there for those which follow."""
+        try:
+            result = _codec.decode(data)
+            output, table, images, tree = self.describe(node, result)
+            self.keep(run, result, output, table, images, tree)
+        except BaseException as error:
+            # For the runs already asked for which take it.
+            self.unimported[run] = error
+            failure = _failure(error)["message"]
+            self.send({"event": "not_adopted", "run": run, "error": failure})
+
+    def keep(self, run, result, output, table, images, tree) -> None:
         # Stored before reporting, so that it is there when it gets used.
         self.results[run] = result
         if table is not None:
@@ -2748,7 +2768,6 @@ class Worker:
         if kept is not None:
             plugin, node, what = kept
             plugin.keep(node, run, what)
-        self.send({"event": "done", "run": run, "output": output})
 
     def mismatch(self, node: int, result: Any) -> bool:
         if (plugin := self.plugin_nodes[node]) is not None:

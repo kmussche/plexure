@@ -3592,3 +3592,33 @@ def test_a_spare_is_used_only_while_it_cannot_make_a_difference(tmp_path, change
     finally:
         worker.kill()
         worker.wait()
+
+
+ADOPTED = """
+from plexure import node
+import polars as pl
+
+@node(cache=True)
+def frame() -> pl.DataFrame:
+    return pl.DataFrame({"n": [1, 2, 3]})
+"""
+
+
+def test_a_result_of_the_worker_before_is_adopted(start):
+    require("polars")
+    old, _ = start(ADOPTED)
+    send(old, op="run", run=1, node=0, args=[], dark=False)
+    assert receive(old)["event"] == "done"
+    send(old, op="export", id=1, run=1)
+    data = receive(old)["data"]["Ok"]
+
+    new, _ = start(ADOPTED)
+    send(new, op="adopt", run=1, node=0, data=data)
+    query = {"run": 1, "offset": 0, "limit": 10, "sort": None}
+    send(new, op="page", id=2, query=query)
+    page = receive(new)
+    assert page["rows"]["Ok"] == [["1"], ["2"], ["3"]], page
+
+    send(new, op="adopt", run=3, node=0, data="not a value")
+    event = receive(new)
+    assert (event["event"], event["run"]) == ("not_adopted", 3), event

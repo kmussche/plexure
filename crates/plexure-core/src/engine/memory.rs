@@ -27,6 +27,37 @@ impl Memory {
         self.fresh.clear();
     }
 
+    /// All that is kept, with its node, the least recently used first.
+    pub(super) fn entries(&self) -> Vec<(NodeId, &Key, Option<bool>, &Entry)> {
+        let mut entries: Vec<_> = self
+            .caches
+            .iter()
+            .flat_map(|(&node, cache)| {
+                (cache.entries()).map(move |(key, theme, used, entry)| {
+                    (used, node, key, theme, entry)
+                })
+            })
+            .collect();
+        entries.sort_by_key(|&(used, ..)| used);
+        entries
+            .into_iter()
+            .map(|(_, node, key, theme, entry)| (node, key, theme, entry))
+            .collect()
+    }
+
+    /// Keeps what was kept for another graph or by another worker.
+    pub(super) fn put_back(&mut self, node: NodeId, key: Key, theme: Option<bool>, entry: Entry) {
+        let cache = self.caches.entry(node).or_default();
+        cache.put_back(key, theme, entry);
+    }
+
+    /// Drops the result of a run from wherever it is kept.
+    pub(super) fn drop_run(&mut self, run: RunId) {
+        for cache in self.caches.values_mut() {
+            cache.drop_run(run);
+        }
+    }
+
     /// Whether the result of a run is kept.
     pub(super) fn holds(&self, run: RunId) -> bool {
         self.caches.values().any(|cache| cache.contains(run))

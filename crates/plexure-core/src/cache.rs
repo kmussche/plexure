@@ -208,6 +208,24 @@ impl Cache {
             .collect()
     }
 
+    /// What is kept, with the theme of its figures and when it was last used.
+    pub fn entries(&self) -> impl Iterator<Item = (&Key, Option<bool>, u64, &Entry)> {
+        let entries = self.entries.iter();
+        entries.map(|((key, theme), (used, entry))| (key, *theme, *used, entry))
+    }
+
+    /// Puts back what [`Self::entries`] of another gave, in the order they
+    /// were last used, the earliest first.
+    pub fn put_back(&mut self, key: Key, theme: Option<bool>, entry: Entry) {
+        self.used += 1;
+        self.entries.insert((key, theme), (self.used, entry));
+    }
+
+    /// Drops the result of `run`.
+    pub fn drop_run(&mut self, run: RunId) {
+        self.entries.retain(|_, (_, entry)| entry.run != run);
+    }
+
     pub fn contains(&self, run: RunId) -> bool {
         self.entries.values().any(|(_, entry)| entry.run == run)
     }

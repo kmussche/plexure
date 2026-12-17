@@ -40,6 +40,7 @@ impl Trace {
             Request::Alias { run, of } => format!("run {run} stands for {of}"),
             Request::Export { id, run } => format!("export of run {run}, query {id}"),
             Request::Import { run, .. } => format!("import of run {run}"),
+            Request::Adopt { run, .. } => format!("run {run} of the worker before"),
             Request::Page { id, query } => format!("page of run {}, query {id}", query.run),
             Request::Row { id, query, .. } => format!("row of run {}, query {id}", query.run),
             Request::Image { id, query } => format!("image of run {}, query {id}", query.run),
@@ -77,6 +78,7 @@ impl Trace {
             | Event::Frame { id, .. }
             | Event::Plugin { id, .. }
             | Event::Value { id, .. } => format!("answer of query {id}"),
+            Event::NotAdopted { run, .. } => format!("run {run} could not be taken over"),
             Event::Underway { .. } => {
                 self.answered = Some(now);
                 return;

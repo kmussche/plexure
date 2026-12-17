@@ -756,6 +756,50 @@ fn a_changed_file_computes_what_takes_it_again() {
 }
 
 #[test]
+fn cached_results_of_unchanged_code_are_kept_over_a_reload() {
+    const SOURCE: &str = "import pathlib\nimport plexure\n\nOFFSET = 0\n\n\
+        def note(name):\n    with open(pathlib.Path(__file__).with_name('calls'), 'a') as file:\n        \
+        file.write(name + ' ')\n\n\
+        class Box:\n    def __init__(self, value):\n        self.value = value\n\n\
+        @plexure.node()\ndef source() -> int:\n    return 1\n\n\
+        @plexure.node(cache=True)\n@plexure.bind(x=source)\ndef numbers(x: int) -> list:\n    \
+        note('numbers')\n    return [x, x + OFFSET]\n\n\
+        @plexure.node(cache=True)\ndef boxed() -> list:\n    note('boxed')\n    return [Box(1)]\n\n\
+        @plexure.node()\n@plexure.bind(values=numbers)\ndef total(values: list) -> int:\n    \
+        return sum(values)\n";
+    let path = script(SOURCE);
+    let session = session(&path);
+    let calls = || std::fs::read_to_string(path.with_file_name("calls")).unwrap_or_default();
+    let count = |name: &str| calls().split_whitespace().filter(|c| *c == name).count();
+    let reload_to = |source: String, total: &str| {
+        std::fs::write(&path, source).unwrap();
+        session.reload();
+        session.wait_loaded();
+        wait_until(&session, |s| {
+            s.running.is_empty()
+                && matches!(node(s, "total"), NodeState::Done { output, .. } if output.text == total)
+        });
+    };
+    reload_to(SOURCE.to_owned(), "2");
+    assert_eq!(count("numbers"), 1);
+    // What cannot be sent to another process is computed again.
+    assert_eq!(count("boxed"), 2);
+
+    // Changes which are not of its code, or of what is upstream.
+    reload_to(SOURCE.replace("return sum(values)", "return 10 * sum(values)"), "20");
+    reload_to(SOURCE.to_owned(), "2");
+    assert_eq!(count("numbers"), 1);
+
+    reload_to(SOURCE.replace("OFFSET = 0", "OFFSET = 5"), "7");
+    assert_eq!(count("numbers"), 2);
+    reload_to(
+        SOURCE.replace("return 1\n\n", "return 2\n\n"),
+        "4",
+    );
+    assert_eq!(count("numbers"), 3);
+}
+
+#[test]
 fn changes_of_imported_project_modules_are_noticed() {
     let path = script(
         "import helper\nimport plexure\n\n\n@plexure.node()\ndef double(x: float) -> float:\n    return helper.FACTOR * x\n",

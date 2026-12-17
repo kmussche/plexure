@@ -34,7 +34,7 @@ While a set is underway, this file has its table. The set underway makes reloadi
 | 02 | [A spare worker](02-spare-worker.md) | M | 01 | done |
 | 03 | [Automatic code versions](03-code-versions.md) | M | – | done |
 | 04 | [Files and impure nodes](04-files-and-pure.md) | L | 03 | done |
-| 05 | [Keep the cache over a reload](05-cache-over-reload.md) | L | 03, 04 | ready |
+| 05 | [Keep the cache over a reload](05-cache-over-reload.md) | L | 03, 04 | done |
 | 06 | [persist with version="auto"](06-persist-auto-version.md) | L | 03, 04 | ready |
 
 Status is one of `ready`, `done`, `hold` (do not start). The set is built on one branch,

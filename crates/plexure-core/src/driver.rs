@@ -821,6 +821,10 @@ impl<T> Driver<T> {
                     changed,
                 }
             }
+            Event::NotAdopted { run, .. } => {
+                self.engine.not_taken_over(run);
+                Handled::Changed
+            }
             other @ (Event::Loaded { .. }
             | Event::LoadError { .. }
             | Event::Log { .. }
