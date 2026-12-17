@@ -92,4 +92,12 @@ with what changed while building them, are recorded here.
 | [0050](0050-durations-have-decimals-of-their-own-and-float-formats-reach-into-arrays.md) | Totals of durations have decimals of their own; the float format reaches into arrays |
 | [0051](0051-instants-are-written-where-they-are-shown.md) | Times travel as instants and are written where they are shown |
 | [0052](0052-the-runs-tab-lists-what-is-still-to-start.md) | The Runs tab lists what is still to start |
-| [0054](0054-tabs-follow-the-selected-scope-or-are-pinned-to-one.md) | Tabs follow the selected scope until pinned to one (replaces part of 0031) |
+| [0054](0054-tabs-follow-the-selected-scope-or-are-pinned-to-one.md) | Tabs follow the selected scope until pinned to one (replaces part of 0031; pinned values replaced by 0059) |
+| [0055](0055-settings-survive-another-schema-version.md) | Settings survive another schema version |
+| [0056](0056-an-action-node-needs-no-return-annotation.md) | A `confirm=True` node needs no return annotation |
+| [0057](0057-hangs-are-found-by-diagnosing.md) | A hang is found by a report Plexure makes itself |
+| [0058](0058-one-guide-with-contents-and-search-of-its-own.md) | The documentation is one guide, with contents and a search of its own |
+| [0059](0059-pinned-values-are-a-scope-plexure-makes.md) | Pinned values are a scope Plexure makes |
+| [0060](0060-nodes-are-disabled-per-file.md) | Nodes are disabled for the whole file, and what takes from them too |
+| [0061](0061-libraries-declare-nodes-and-with-inputs-uses-them.md) | A library declares nodes, `with_inputs` uses them, and names are unique |
+| [0062](0062-notes-link-to-a-node-and-its-values.md) | A journal note keeps a node and its parameter values, not a picture |
