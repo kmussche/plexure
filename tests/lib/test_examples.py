@@ -120,7 +120,7 @@ def test_jobs_example_declares_jobs_without_problems():
     plexure.clear_graph()
     runpy.run_path(str(EXAMPLES / "jobs.py"), run_name="example")
     found = {each["job"]["name"]: each for each in plexure.jobs()}
-    assert list(found) == ["energy", "pictures"]
+    assert list(found) == ["energy", "pictures", "tables"]
     assert not any(each.get("problems") for each in found.values())
     energy, pictures = found["energy"]["job"], found["pictures"]["job"]
     assert energy["automatic"] and energy["parallel"] == 2

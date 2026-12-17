@@ -1,4 +1,4 @@
-//! The window which writes the image or plot of a tab to a file, once
+//! The window which writes the image, plot or table of a tab to a file, once
 //! ("Export…") or whenever it changes ("Add exporter…"). Either is a job of one
 //! combination, which fixes the values the tab shows (see
 //! `plexure_core::job::freeze`).
@@ -42,6 +42,8 @@ pub(crate) struct ExportDialog {
     sent: Option<Sent>,
     /// A plot, which may be drawn at a size.
     plot: bool,
+    /// A table, written in the formats of those.
+    table: bool,
     fixed_size: bool,
     width: u32,
     height: u32,
@@ -96,21 +98,24 @@ impl ExportDialog {
 }
 
 impl PlexureApp {
-    /// Whether the tab shows an image or plot which can be written to a file.
+    /// Whether the tab shows an image, plot or table which can be written to a
+    /// file: the result of a node itself, not something inside it.
     pub(crate) fn exportable(&self, tab: &Tab) -> bool {
-        if !matches!(tab, Tab::Image(_)) {
-            return false;
-        }
+        let view = match tab {
+            Tab::Image(_) => [ViewKind::Image, ViewKind::Plot],
+            Tab::Table(target) if target.path.is_empty() => [ViewKind::Table; 2],
+            _ => return false,
+        };
         let Some(node) = tab_values::tab_node(tab) else {
             return false;
         };
         let nodes = self.snapshot.graph.nodes().iter();
         nodes
             .filter(|n| n.name == node)
-            .any(|n| job::exportable(n) && !matches!(n.view, Some(ViewKind::Plugin(_))))
+            .any(|n| n.view.as_ref().is_some_and(|v| view.contains(v)))
     }
 
-    /// Opens the window for the image or plot of `tab`.
+    /// Opens the window for what `tab` shows.
     pub(crate) fn open_export(&mut self, tab: &Tab, exporter: bool) {
         if !self.exportable(tab) {
             return;
@@ -148,6 +153,7 @@ impl PlexureApp {
             scope,
             exporter,
             plot,
+            table: matches!(tab, Tab::Table(_)),
             fixed_size: fixed,
             width: settings.width,
             height: settings.height,
@@ -302,7 +308,11 @@ fn body(
     job: &Job,
     params: &[plexure_core::Param],
 ) {
-    let what = if dialog.plot { "plot" } else { "image" };
+    let what = match (dialog.table, dialog.plot) {
+        (true, _) => "table",
+        (_, true) => "plot",
+        _ => "image",
+    };
     ui.label(format!(
         "Writes the {what} of {} with the values this tab shows now, which stay as they are.",
         dialog.node
@@ -322,10 +332,15 @@ fn body(
         field.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::TextInput, true, "path of the export")
         });
-        field.on_hover_text(
-            "Relative to the base directory, with folders if you like; .png, .tif or .svg \
-             for plots. Empty: the pattern shown",
-        );
+        let formats = if dialog.table {
+            ".csv, .tsv, .parquet, .arrow, .json, .ndjson or .xlsx"
+        } else {
+            ".png, .tif or .svg for plots"
+        };
+        field.on_hover_text(format!(
+            "Relative to the base directory, with folders if you like; {formats}. Empty: \
+             the pattern shown"
+        ));
         let browse = ui.button("Browse…");
         browse.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, "browse for the file")
@@ -403,7 +418,11 @@ fn body(
 fn browse_file(app: &mut PlexureApp, dialog: &ExportDialog) {
     let root = app.snapshot.root.clone().unwrap_or_default();
     let start = plexure_core::job::full_path(&root, dialog.base.as_deref(), "");
-    let extensions: &[&str] = if dialog.plot {
+    let extensions: &[&str] = if dialog.table {
+        &[
+            ".csv", ".tsv", ".parquet", ".arrow", ".json", ".ndjson", ".xlsx",
+        ]
+    } else if dialog.plot {
         &[".png", ".tif", ".svg"]
     } else {
         &[".png", ".tif"]

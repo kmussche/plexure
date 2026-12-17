@@ -1,4 +1,4 @@
-//! Exports of jobs: images and plots written to files, one for each combination
+//! Exports of jobs: images, plots and tables written to files, one for each combination
 //! (see [`super`]). This is what is decided without the disk: which paths a
 //! template makes, what a path may end in, and how the session is told what to
 //! write ([`ExportTask`]) and how it answers ([`ExportReport`]).
@@ -31,18 +31,37 @@ pub struct Export {
 }
 
 /// The file formats of exports, by the extension of the path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     Png,
     Tiff,
     /// Of plots only.
     Svg,
+    /// Of tables only, like all below.
+    Csv,
+    Tsv,
+    Parquet,
+    /// The Arrow IPC file format, also called Feather.
+    Arrow,
+    Json,
+    Ndjson,
+    /// Excel; the worker needs `xlsxwriter` for it.
+    Xlsx,
 }
 
 impl Format {
-    /// The extensions of paths, lower case.
-    pub const EXTENSIONS: [&'static str; 4] = ["png", "tif", "tiff", "svg"];
+    /// The extensions of the paths of images and plots, lower case.
+    pub const PICTURES: [&'static str; 4] = ["png", "tif", "tiff", "svg"];
+    /// Those of tables.
+    pub const TABLES: [&'static str; 8] = [
+        "csv", "tsv", "parquet", "arrow", "feather", "json", "ndjson", "xlsx",
+    ];
+
+    /// Whether it is a format of tables, not of pictures.
+    pub fn is_table(self) -> bool {
+        !matches!(self, Self::Png | Self::Tiff | Self::Svg)
+    }
 
     /// The format `extension` means, whatever its case.
     pub fn of_extension(extension: &str) -> Option<Self> {
@@ -50,6 +69,13 @@ impl Format {
             "png" => Some(Self::Png),
             "tif" | "tiff" => Some(Self::Tiff),
             "svg" => Some(Self::Svg),
+            "csv" => Some(Self::Csv),
+            "tsv" => Some(Self::Tsv),
+            "parquet" => Some(Self::Parquet),
+            "arrow" | "feather" => Some(Self::Arrow),
+            "json" => Some(Self::Json),
+            "ndjson" => Some(Self::Ndjson),
+            "xlsx" => Some(Self::Xlsx),
             _ => None,
         }
     }
@@ -140,9 +166,9 @@ pub fn parse_template(template: &str) -> Result<Vec<Part>, String> {
 
 /// The pattern an export has while its path is empty: the node, the parameters
 /// which take more than one value in the job (`varying`, in the order of the
-/// axes), the number of the image of a batch, as PNG. A job of one
-/// combination has `{node}.png`.
-pub fn default_pattern(batch: bool, varying: &[&str]) -> String {
+/// axes), the number of the image of a batch, as PNG, or CSV for a `table`. A
+/// job of one combination has `{node}.png` (`{node}.csv`).
+pub fn default_pattern(table: bool, batch: bool, varying: &[&str]) -> String {
     let mut pattern = format!("{{{NODE}}}");
     for label in varying {
         pattern.push_str(&format!("_{{{label}}}"));
@@ -150,7 +176,7 @@ pub fn default_pattern(batch: bool, varying: &[&str]) -> String {
     if batch {
         pattern.push_str(&format!("_{{{INDEX}}}"));
     }
-    pattern.push_str(".png");
+    pattern.push_str(if table { ".csv" } else { ".png" });
     pattern
 }
 
@@ -248,24 +274,26 @@ pub fn check(
 ) -> Result<(Format, Vec<Part>, String), String> {
     let name = &export.node;
     let batch = node.is_some_and(|n| n.image.as_ref().is_some_and(|i| i.batch.is_some()));
+    let table = node.is_some_and(|n| n.view == Some(ViewKind::Table));
     let pattern = if export.path.trim().is_empty() {
         let names: Vec<&str> = varying.iter().map(|(label, _)| *label).collect();
-        default_pattern(batch, &names)
+        default_pattern(table, batch, &names)
     } else {
         export.path.clone()
     };
     let parts = parse_template(&pattern)?;
+    // What the node gives says which extensions there are to name.
+    let extensions = match node {
+        Some(_) if table => extensions(&Format::TABLES),
+        Some(_) => extensions(&Format::PICTURES),
+        None => extensions(&[&Format::PICTURES[..], &Format::TABLES[..]].concat()),
+    };
+    let ends = || format!("the path of the export of `{name}` has to end in {extensions}");
     let Some(Part::Text(last)) = parts.last() else {
-        return Err(format!(
-            "the path of the export of `{name}` has to end in {}",
-            extensions()
-        ));
+        return Err(ends());
     };
     let Some(format) = Format::of_path(last) else {
-        return Err(format!(
-            "the path of the export of `{name}` has to end in {}",
-            extensions()
-        ));
+        return Err(ends());
     };
     if pattern.contains('\0') {
         return Err(format!("the path of the export of `{name}` has a NUL"));
@@ -285,17 +313,29 @@ pub fn check(
     }
     if let Some(node) = node {
         let plot = match node.view {
-            Some(ViewKind::Image) => false,
+            Some(ViewKind::Image | ViewKind::Table) => false,
             Some(ViewKind::Plot) => true,
-            _ => return Err(format!("`{name}` returns no image or plot")),
+            _ => return Err(format!("`{name}` returns no image, plot or table")),
         };
+        if table && !format.is_table() {
+            return Err(format!(
+                "`{name}` returns a table, which is written as {}",
+                self::extensions(&Format::TABLES)
+            ));
+        }
+        if !table && format.is_table() {
+            return Err(format!(
+                "`{name}` returns no table: use {}",
+                self::extensions(&Format::PICTURES)
+            ));
+        }
         if format == Format::Svg && !plot {
             return Err(format!(
                 "`{name}` returns an image, which cannot be written as SVG: use .png or .tif"
             ));
         }
         if export.plot.is_some() && !plot {
-            return Err(format!("`{name}` returns an image: it has no plot size"));
+            return Err(format!("`{name}` returns no plot: it has no plot size"));
         }
         if batch && !parts.contains(&Part::Index) {
             return Err(format!(
@@ -335,9 +375,8 @@ pub fn check(
     Ok((format, parts, pattern))
 }
 
-fn extensions() -> String {
-    Format::EXTENSIONS
-        .iter()
+fn extensions(of: &[&str]) -> String {
+    of.iter()
         .map(|e| format!(".{e}"))
         .collect::<Vec<_>>()
         .join(", ")
@@ -355,7 +394,8 @@ pub struct ExportTask {
     /// The result, which the combination's context keeps until the file is
     /// written.
     pub run: RunId,
-    pub info: ImageInfo,
+    /// Of an image or plot; `None` for a table.
+    pub info: Option<ImageInfo>,
     /// Where, relative to the base directory of the job; an image of a batch
     /// has its number in it.
     pub path: Rendered,
@@ -564,10 +604,10 @@ mod tests {
 
     #[test]
     fn the_default_pattern_names_what_varies() {
-        assert_eq!(default_pattern(false, &[]), "{node}.png");
-        assert_eq!(default_pattern(false, &["a", "b"]), "{node}_{a}_{b}.png");
-        assert_eq!(default_pattern(true, &["a"]), "{node}_{a}_{index}.png");
-        assert_eq!(default_pattern(true, &[]), "{node}_{index}.png");
+        assert_eq!(default_pattern(false, false, &[]), "{node}.png");
+        assert_eq!(default_pattern(false, false, &["a", "b"]), "{node}_{a}_{b}.png");
+        assert_eq!(default_pattern(false, true, &["a"]), "{node}_{a}_{index}.png");
+        assert_eq!(default_pattern(false, true, &[]), "{node}_{index}.png");
         // An empty path means it, and it is right for the axes.
         let known = labels(&["a", "b"]);
         let varying = [("a", 3), ("b", 2)];

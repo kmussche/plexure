@@ -681,6 +681,7 @@ fn pictures() -> Graph {
     add("chart", Some(ViewKind::Plot));
     let frames = add("frames", Some(ViewKind::Image));
     add("plain", None);
+    add("grid", Some(ViewKind::Table));
     let kept = add("kept", Some(ViewKind::Image));
     g.nodes[frames.0].image = Some(crate::image::ImageSpec::new("BxHxW", None, None).unwrap());
     g.nodes[kept.0].storage.cache = true;
@@ -741,7 +742,12 @@ fn what_an_export_cannot_be_is_refused_with_the_reason() {
     assert!(refused(&exporting("shot", "{p}.svg")).contains("cannot be written as SVG"));
     assert!(refused(&exporting("shot", "{p}.jpg")).contains("has to end in"));
     assert!(refused(&exporting("shot", "{q}.png")).contains("`{q}`"));
-    assert!(refused(&exporting("plain", "{p}.png")).contains("returns no image or plot"));
+    assert!(refused(&exporting("plain", "{p}.png")).contains("returns no image, plot or table"));
+    assert!(refused(&exporting("grid", "{p}.png")).contains("returns a table"));
+    assert!(refused(&exporting("shot", "{p}.csv")).contains("returns no table"));
+    for extension in Format::TABLES {
+        assert!(resolved_ok(&exporting("grid", &format!("{{p}}.{extension}"))));
+    }
     assert!(refused(&exporting("frames", "{p}.png")).contains("`{index}`"));
     assert!(resolved_ok(&exporting("frames", "{p}_{index}.png")));
     // Two combinations would write the same file.
@@ -872,6 +878,36 @@ fn a_combination_waits_for_its_files_before_its_context_goes() {
     assert_eq!(status.export_failures.len(), 1);
     assert!(status.export_failures[0].message.contains("disk full"));
     assert_eq!(status.export_failures[0].values, "p=3");
+}
+
+#[test]
+fn a_table_is_asked_for_in_the_format_of_its_file() {
+    let mut e = picture_engine();
+    let mut jobs = Jobs::default();
+    finish_pictures(&mut e);
+    let mut job = exporting("grid", "");
+    job.axes = vec![axis("p", "int", list(&["2"]))];
+    jobs.start(&e, job).unwrap();
+    jobs.advance(&mut e, true);
+    for (run, _) in runs(&mut e) {
+        e.done(
+            run,
+            Output {
+                table: Some(crate::table::TableInfo {
+                    rows: 3,
+                    columns: Vec::new().into(),
+                    array: false,
+                }),
+                ..Output::default()
+            },
+        );
+    }
+    jobs.advance(&mut e, true);
+    let tasks = jobs.take_exports();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!((tasks[0].format, &tasks[0].info), (Format::Csv, &None));
+    // One combination: just the node.
+    assert_eq!(tasks[0].path.path(0), "grid.csv");
 }
 
 #[test]

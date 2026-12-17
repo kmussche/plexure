@@ -17,9 +17,12 @@ pub fn encode(
         (Format::Svg, ImageContent::Svg { svg }) => Ok(svg.clone().into_bytes()),
         (Format::Svg, _) => Err("the plot was not drawn as SVG".into()),
         (_, ImageContent::Svg { .. }) => Err("the plot was drawn as SVG".into()),
-        (_, ImageContent::Shapes { .. }) => Err("this is no image".into()),
+        (_, ImageContent::Shapes { .. } | ImageContent::File { .. }) => {
+            Err("this is no image".into())
+        }
         (Format::Png, ImageContent::Raster(pixels)) => png(pixels, info),
         (Format::Tiff, ImageContent::Raster(pixels)) => tiff(pixels, info),
+        _ => Err("a table is no image".into()),
     }
 }
 

@@ -21,6 +21,7 @@ use plexure_core::job::{
 use plexure_core::journal::{JournalQuery, JournalReply};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
+    ImageContent,
     Confirmation, ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, ContextSnapshot,
     DEFAULT_MAX_RUNS, DataReply, Demand, DirQuery, DocQuery, Engine, FileDoc, FileReply, FrameData,
     Graph, ImageData, ImageQuery, InteractQuery, Job, JobId, JobStatus, Jobs, Listing, LogBatch,
@@ -3278,12 +3279,12 @@ impl Inner {
         confine: Option<&Path>,
         task: &ExportTask,
     ) -> Result<(Written, Vec<Held>), String> {
-        if let Some(source) = &task.info.source {
+        if let Some(source) = task.info.as_ref().and_then(|i| i.source.as_ref()) {
             return Err(format!("it is drawn by `{source}`: it cannot be written"));
         }
         let mut total = Written::default();
         let mut held = Vec::new();
-        for index in 0..task.info.batch.unwrap_or(1) {
+        for index in 0..task.info.as_ref().and_then(|i| i.batch).unwrap_or(1) {
             let relative = task.path.path(index);
             let path = export::place(base, &relative, confine)?;
             let query = ImageQuery {
@@ -3292,9 +3293,15 @@ impl Inner {
                 index,
                 plot: task.plot,
                 overlay: false,
+                file: task.info.is_none().then_some(task.format),
             };
             let content = self.fetch_image(file, query)?.content?;
-            let bytes = export::encode(task.format, &content, &task.info)?;
+            let bytes = match (&task.info, content) {
+                (Some(info), content) => export::encode(task.format, &content, info)?,
+                // The worker writes the files of tables itself.
+                (None, ImageContent::File { data }) => data,
+                (None, _) => return Err("the worker sent no file".into()),
+            };
             let done = export::write(&path, &bytes, confine, false)?;
             total.written += done.written;
             total.unchanged += done.unchanged;

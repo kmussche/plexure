@@ -610,6 +610,7 @@ mod tests {
             index: 0,
             plot: None,
             overlay: false,
+            file: None,
         }
     }
 

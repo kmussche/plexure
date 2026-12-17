@@ -3478,3 +3478,49 @@ def test_the_text_of_cells_of_lists_and_arrays_of_floats(start):
     query = {"run": 1, "sort": None, "offset": 0, "limit": 10}
     send(worker, op="page", id=7, query=query)
     assert receive(worker)["rows"] == {"Ok": [["[0.1234567, nan, None]", "[1.0, 2.0]"]]}
+
+
+def test_tables_are_written_as_files(start):
+    require("polars")
+    require("numpy")
+    worker, loaded = start(
+        """
+import numpy as np
+import polars as pl
+from plexure import node
+
+@node()
+def frame() -> pl.DataFrame:
+    return pl.DataFrame({"n": [1, 2], "tags": [["a"], []]})
+
+@node()
+def times() -> np.ndarray:
+    return np.array(["2024-03-01", "NaT"], dtype="datetime64[D]")
+
+@node()
+def numbers() -> np.ndarray:
+    return np.array([1.0, float("inf")])
+"""
+    )
+    assert loaded["event"] == "loaded"
+    for run in (1, 2, 3):
+        send(worker, op="run", run=run, node=run - 1, args=[])
+        assert receive(worker)["event"] == "done"
+
+    def written(run, format):
+        query = {"run": run, "index": 0, "file": format}
+        send(worker, op="image", id=7, query=query)
+        content = receive(worker)["content"]
+        if "Err" in content:
+            return content["Err"]
+        return base64.b64decode(content["Ok"]["data"])
+
+    assert json.loads(written(1, "json")) == [
+        {"n": 1, "tags": ["a"]},
+        {"n": 2, "tags": []},
+    ]
+    assert written(1, "arrow").startswith(b"ARROW1")
+    # CSV has no lists.
+    assert "nested" in written(1, "csv").lower()
+    assert written(2, "csv") == b"value\n2024-03-01\nNaT\n"
+    assert written(3, "ndjson") == b'{"value": 1.0}\n{"value": null}\n'

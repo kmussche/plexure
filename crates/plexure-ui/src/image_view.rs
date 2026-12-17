@@ -201,6 +201,7 @@ impl Content {
                 Ok(Self::Svg(Box::new(Svg { tree, drawn: None })))
             }
             ImageContent::Shapes { .. } => Err("these are shapes, not an image".into()),
+            ImageContent::File { .. } => Err("this is a file, not an image".into()),
         });
         parsed.unwrap_or_else(Self::Error)
     }
@@ -357,6 +358,7 @@ impl ImageView {
                 index: 0,
                 plot: None,
                 overlay: false,
+                file: None,
             },
             info,
             content: Content::new(Ok(ImageContent::Raster(pixels))),
@@ -455,6 +457,7 @@ impl ImageView {
             index: self.index,
             plot,
             overlay: false,
+            file: None,
         };
         let latest = self.next.as_ref().or(self.loaded.as_ref());
         let there = latest.is_some_and(|l| l.query == query);
@@ -891,6 +894,7 @@ fn fetch_overlays(
             index: view.index,
             plot: None,
             overlay: true,
+            file: None,
         };
         let there = overlay.got.as_ref().is_some_and(|(q, _)| *q == query);
         // One at a time while stepping through a batch.

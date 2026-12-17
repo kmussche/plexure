@@ -1786,6 +1786,7 @@ async fn images_are_answered_in_binary() {
         index: 0,
         plot: None,
         overlay: false,
+        file: None,
     };
     let (status, ctype, body) = send(&router, ask(UiQuery::Image(query.clone()))).await;
     assert_eq!(status, StatusCode::OK);
@@ -4590,4 +4591,44 @@ def scaled(x: int, factor: int = 2) -> int:
     };
     let reply = journal(&again, Some(gone));
     assert_eq!(reply.changed, Some(Err("the note is not there any more".into())));
+}
+
+#[test]
+fn tables_and_arrays_are_written_in_the_format_of_the_path() {
+    let path = script(
+        "
+import numpy as np
+import polars as pl
+from plexure import node
+
+@node()
+def frame() -> pl.DataFrame:
+    return pl.DataFrame({'n': [1, 2], 'name': ['a', 'b,c'], 'x': [0.1, None]})
+
+@node()
+def grid() -> np.ndarray:
+    return np.array([[1.5, 2.0], [3.0, float('nan')]])
+",
+    );
+    let Some(session) = exporting_session(&path) else {
+        return;
+    };
+    let mut job = job_exporting("frame", "", vec![]);
+    job.exports.push(export_of("frame", "{node}.parquet"));
+    job.targets.push("grid".into());
+    job.exports.push(export_of("grid", "{node}.tsv"));
+    session.start_job(job).unwrap();
+    let snapshot = wait_until(&session, |s| {
+        s.jobs.first().is_some_and(|j| {
+            j.finished() && j.exports.iter().all(|e| e.written + e.failed == 1)
+        })
+    });
+    assert_eq!(snapshot.jobs[0].export_failures, []);
+    let dir = path.parent().unwrap();
+    let csv = std::fs::read_to_string(dir.join("frame.csv")).unwrap();
+    assert_eq!(csv, "n,name,x\n1,a,0.1\n2,\"b,c\",\n");
+    let parquet = std::fs::read(dir.join("frame.parquet")).unwrap();
+    assert!(parquet.starts_with(b"PAR1") && parquet.ends_with(b"PAR1"));
+    let tsv = std::fs::read_to_string(dir.join("grid.tsv")).unwrap();
+    assert_eq!(tsv, "0\t1\n1.5\t2.0\n3.0\tnan\n");
 }

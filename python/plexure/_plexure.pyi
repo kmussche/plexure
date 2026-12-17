@@ -429,7 +429,7 @@ RECENT: AxisValues
 """The values a parameter with ``keep_recent`` has been given before."""
 
 class Export:
-    """Where a :func:`job` writes the picture of a node: the ``path``, and for
+    """Where a :func:`job` writes the picture or table of a node: the ``path``, and for
     plots the ``width`` and ``height`` in pixels to draw them at (both, or
     neither for the figure's own size)."""
 
@@ -459,9 +459,9 @@ def job(
     parallel: int = 1,
 ) -> None:
     """Declare a job of this file: the ``targets`` (nodes which keep results with
-    ``cache`` or ``persist``, or images and plots which are exported) are computed
-    for every combination of the values of ``axes`` in the background, and the
-    pictures of ``exports`` are written to files. It is listed with the jobs of
+    ``cache`` or ``persist``, or images, plots and tables which are exported) are
+    computed for every combination of the values of ``axes`` in the background, and
+    the pictures and tables of ``exports`` are written to files. It is listed with the jobs of
     the UI and of ``plexure job``, marked as from the code; it can be started,
     paused and cancelled there but not changed (the file is where it changes).
 

@@ -593,6 +593,7 @@ fn content(
         index: query.index,
         plot: None,
         overlay: false,
+        file: None,
     };
     let content = answered(|reply| session.image(wanted, reply))?.content?;
     Ok(Content::Image {

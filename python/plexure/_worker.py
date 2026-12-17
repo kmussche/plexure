@@ -10,6 +10,7 @@ import base64
 import collections
 import contextlib
 import copy
+import csv
 import dataclasses
 import enum
 import faulthandler
@@ -308,6 +309,66 @@ def _selected(value: Any) -> Any:
     return _clean(str(value))
 
 
+def _write_frame(frame: Any, format: str) -> bytes:
+    """A Polars data frame as the bytes of a file of ``format``."""
+    buffer = io.BytesIO()
+    if format == "csv":
+        frame.write_csv(buffer)
+    elif format == "tsv":
+        frame.write_csv(buffer, separator="\t")
+    elif format == "parquet":
+        frame.write_parquet(buffer)
+    elif format == "arrow":
+        frame.write_ipc(buffer)
+    elif format == "json":
+        frame.write_json(buffer)
+    elif format == "ndjson":
+        frame.write_ndjson(buffer)
+    elif format == "xlsx":
+        try:
+            import xlsxwriter  # noqa: F401  # pyright: ignore[reportMissingImports]
+        except ImportError:
+            raise RuntimeError(
+                "writing Excel files needs the package xlsxwriter"
+            ) from None
+        frame.write_excel(buffer)
+    else:
+        raise ValueError(f"unknown format {format}")
+    return buffer.getvalue()
+
+
+def _write_array(names: list, columns: list, format: str) -> bytes:
+    """The columns of an array as CSV, TSV, JSON or NDJSON, without Polars."""
+    values = []
+    for column in columns:
+        # Dates and durations as text, as their integers say nothing.
+        if column.dtype.kind in "mMcS":
+            column = column.astype(str)
+        values.append(column.tolist())
+    rows = zip(*values)
+    text = io.StringIO()
+    if format in ("csv", "tsv"):
+        writer = csv.writer(
+            text, delimiter="," if format == "csv" else "\t", lineterminator="\n"
+        )
+        writer.writerow(names)
+        writer.writerows(rows)
+    else:
+        # JSON has no NaN or infinity.
+        records = [
+            {
+                name: None if isinstance(v, float) and not math.isfinite(v) else v
+                for name, v in zip(names, row)
+            }
+            for row in rows
+        ]
+        if format == "json":
+            json.dump(records, text)
+        else:
+            text.writelines(json.dumps(record) + "\n" for record in records)
+    return text.getvalue().encode()
+
+
 class Table:
     """A data frame a node returned, from which the UI fetches pages of rows."""
 
@@ -342,6 +403,11 @@ class Table:
                 for name, dtype in self.frame.schema.items()
             ],
         }
+
+    def file(self, format: str) -> bytes:
+        """All of it, as the bytes of a file of ``format`` (``Format`` in
+        ``plexure-core/src/job/export.rs``)."""
+        return _write_frame(self.frame, format)
 
     def order(self, column: int, descending: bool):
         # Locked, so that quick successive requests do not sort the same twice.
@@ -480,6 +546,23 @@ class ArrayTable(Table):
             "columns": [{"name": name, "dtype": dtype} for name in names],
             "array": True,
         }
+
+    def file(self, format: str) -> bytes:
+        # All columns, also those which are not shown.
+        array = sys.modules["numpy"].asarray(self.array)
+        columns = [array] if array.ndim == 1 else list(array.T)
+        names = ["value"] if array.ndim == 1 else [str(i) for i in range(len(columns))]
+        if format in ("parquet", "arrow", "xlsx"):
+            # Polars is not imported for the script.
+            polars = sys.modules.get("polars")
+            if polars is None:
+                raise RuntimeError(
+                    f"an array is written as {format} with Polars: import polars in "
+                    "the script, or write it as CSV"
+                )
+            frame = polars.DataFrame(dict(zip(names, columns)))
+            return _write_frame(frame, format)
+        return _write_array(names, columns, format)
 
     def pick(self, sort: dict | None, position: int, columns: list) -> dict:
         raise LookupError("the rows of an array cannot be selected")
@@ -2591,6 +2674,14 @@ class Worker:
     def send_image(self, request: dict) -> None:
         query = request["query"]
         try:
+            if file_format := query.get("file"):
+                table = self.find(query, self.tables, Table)
+                data = base64.b64encode(table.file(file_format)).decode("ascii")
+                content = {"data": data}
+                self.send(
+                    {"event": "image", "id": request["id"], "content": {"Ok": content}}
+                )
+                return
             if query.get("overlay"):
                 # The result itself, which need not be an image.
                 if query["run"] not in self.results:

@@ -586,6 +586,11 @@ pub enum ImageContent {
         #[serde(default)]
         texts: Vec<String>,
     },
+    /// The answer to an [`ImageQuery::file`].
+    File {
+        #[serde(with = "as_base64")]
+        data: Vec<u8>,
+    },
 }
 
 mod as_base64 {
@@ -620,6 +625,10 @@ pub struct ImageQuery {
     /// shapes to draw on image `index` of another node.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub overlay: bool,
+    /// Not for pixels either: the result is a table, asked for as the bytes of
+    /// a file of this format (see [`crate::job`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<crate::job::Format>,
 }
 
 /// The answer to an [`ImageQuery`]: the image, or why there is none.
@@ -686,6 +695,7 @@ mod tests {
     #[test]
     fn answers_are_sent_with_the_values_as_they_are() {
         let query = ImageQuery {
+            file: None,
             run: 3,
             path: Vec::new(),
             index: 1,

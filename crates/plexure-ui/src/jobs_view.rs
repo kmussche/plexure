@@ -631,7 +631,7 @@ fn export_row(
     check.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, format!("export {name}"))
     });
-    let check = check.on_hover_text("Write its image to a file for every combination");
+    let check = check.on_hover_text("Write its result to a file for every combination");
     if check.changed() {
         match (on, at) {
             (true, None) => exports.push(Export {
@@ -685,7 +685,8 @@ fn key_of(graph: &Graph, keys: &[ParamKey], draft: &AxisDraft) -> Option<ParamKe
     })
 }
 
-/// The targets of the editor which are images or plots, whose files it may write.
+/// The targets of the editor which are images, plots or tables, whose files it
+/// may write.
 fn targets_named(editor: &Editor, graph: &Graph) -> Vec<String> {
     let nodes = graph.nodes().iter();
     let wanted = nodes.filter(|n| job::exportable(n) && editor.targets.contains(&n.name));
@@ -750,7 +751,7 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
         .filter_map(|name| graph.nodes().iter().find(|n| &n.name == name).map(|n| n.id))
         .collect();
 
-    // The images and plots among them may be written to files.
+    // The images, plots and tables among them may be written to files.
     let exportable = targets_named(&editor, &graph);
     // Exports of targets which are not (or no longer) there do not count.
     editor.exports.retain(|e| exportable.contains(&e.node));

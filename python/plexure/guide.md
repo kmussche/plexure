@@ -947,11 +947,11 @@ plot is copied as it is drawn: for a sharper one of an interactive plot, make th
 or turn "Interactive" off and choose a fixed size. In the web UI the browser allows this only
 over HTTPS or on `localhost` (a forwarded port counts).
 
-#### Exporting images and plots
+#### Exporting images, plots and tables
 
-A job can also write the images and plots it computes to files. In the job editor, the
+A job can also write the images, plots and tables it computes to files. In the job editor, the
 **base directory** is the root unless you choose another with "Folder…". Every ticked
-node which gives an image or plot has a checkbox "Export", and a field for the pattern
+node which gives an image, plot or table has a checkbox "Export", and a field for the pattern
 of its files, relative to the base directory, such as
 `{node}/threshold_{threshold}.png` (click a placeholder button under the field to put it
 in at the cursor; below it is the whole path of the first file). `{threshold}` is the value of the parameter with that
@@ -962,7 +962,14 @@ than one value in the job. The pattern may have directories with placeholders
 (`{method}/f{frequency}/spectrum.png`), which are made as needed, but not `..`. Every
 parameter which takes more than one value in the job needs its placeholder, in the name
 or in a directory; the editor tells which one is missing. The extension chooses the
-format: `.png`, `.tif`, and `.svg` for plots.
+format: `.png`, `.tif`, and `.svg` for plots; for tables (Polars data frames, and 1D or 2D
+arrays) `.csv` (the default), `.tsv`, `.parquet`, `.arrow` (or `.feather`), `.json`,
+`.ndjson` and `.xlsx`.
+
+A table is written whole, with all columns at full precision, whatever the tab hides or
+how it formats them. CSV and TSV cannot hold columns of lists or structs. `.xlsx` needs
+the package `xlsxwriter`, and an array written as Parquet, Arrow or Excel needs `polars`
+to be imported by the script.
 
 Files already as they would be are not rewritten, and a file which exists with other
 contents is **not overwritten** until you say so: the job lists it as waiting, with a
@@ -970,7 +977,7 @@ confirm button (✔) for each file and "Confirm all", or a button to discard it.
 command line, `plexure job` lists them, and `plexure job confirm ID [PATH…]` or
 `plexure job discard ID [PATH…]` writes or drops them.
 
-For one picture, use the context menu of its tab: "Export…" writes it once and "Add
+For one picture or table, use the context menu of its tab: "Export…" writes it once and "Add
 exporter…" keeps an automatic job which rewrites it whenever it changes, both with the
 values the tab shows now (those fixed in the tab, or the parameters), which stay as they
 were if you change the parameters later. "Browse…" next to the file field opens the file

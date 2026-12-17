@@ -535,7 +535,7 @@ fn write_image(
             std::fs::write(&file, svg).map_err(|e| failed(&file, &e))?;
             Ok((file, 0))
         }
-        ImageContent::Shapes { .. } => Err("this is no image".into()),
+        ImageContent::Shapes { .. } | ImageContent::File { .. } => Err("this is no image".into()),
     }
 }
 

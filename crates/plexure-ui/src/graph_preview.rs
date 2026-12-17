@@ -293,6 +293,7 @@ impl PlexureApp {
                             index: 0,
                             plot: info.figure.then_some(PLOT_RENDER),
                             overlay: false,
+                            file: None,
                         };
                         let failed = preview.failed.as_ref() == Some(&query);
                         let there =

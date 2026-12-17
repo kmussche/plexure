@@ -8677,8 +8677,10 @@ fn export_graph() -> (Mock, Harness<'static, PlexureApp>) {
             },
         )]
     };
-    g.add_node("curves", None, param(), "polars.DataFrame")
+    let curves = g
+        .add_node("curves", None, param(), "polars.DataFrame")
         .unwrap();
+    g.nodes[curves.0].view = Some(ViewKind::Table);
     let shot = g
         .add_node("shot", None, param(), "PIL.Image.Image")
         .unwrap();
@@ -8718,17 +8720,18 @@ fn export_graph() -> (Mock, Harness<'static, PlexureApp>) {
 }
 
 #[test]
-fn the_menu_of_an_image_tab_offers_exports_and_that_of_a_table_does_not() {
+fn the_menus_of_image_and_table_tabs_offer_exports() {
     let (_mock, mut harness) = export_graph();
-    tab_menu(&mut harness, &format!("{} curves", icons::TABLE));
-    assert!(harness.query_by_label("Duplicate tab").is_some() || has(&harness, "Duplicate tab"));
-    assert!(harness.query_by_label("Export…").is_none());
-    assert!(harness.query_by_label("Add exporter…").is_none());
-    harness.key_press(egui::Key::Escape);
-    steps(&mut harness);
-    tab_menu(&mut harness, &format!("{} shot", icons::IMAGE));
-    harness.get_by_label("Export…");
-    harness.get_by_label("Add exporter…");
+    for tab in [
+        format!("{} curves", icons::TABLE),
+        format!("{} shot", icons::IMAGE),
+    ] {
+        tab_menu(&mut harness, &tab);
+        harness.get_by_label("Export…");
+        harness.get_by_label("Add exporter…");
+        harness.key_press(egui::Key::Escape);
+        steps(&mut harness);
+    }
 }
 
 #[test]
@@ -9810,4 +9813,18 @@ fn an_svg_plot_is_copied_as_pixels() {
     let picture = copied_picture(&mut harness);
     // Twice its own size.
     assert_eq!(picture.size, shown.size.map(|n| 2 * n as usize));
+}
+
+#[test]
+fn a_table_tab_is_exported_as_a_csv_file_by_default() {
+    let (mock, mut harness) = export_graph();
+    mock.update(|s| s.root = Some("/work".into()));
+    steps(&mut harness);
+    tab_menu(&mut harness, &format!("{} curves", icons::TABLE));
+    harness.get_by_label("Export…").click();
+    steps(&mut harness);
+    assert!(has(&harness, "First file: /work/curves.csv"));
+    // A picture is no format of it.
+    type_in_field(&mut harness, "path of the export", "curves.png");
+    assert!(disabled(&harness, "export"));
 }

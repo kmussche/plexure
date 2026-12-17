@@ -2650,10 +2650,10 @@ edge: the graph does not change.
   lists them as "from the code", and an idle one as "not started".
 
 ### Exports of jobs
-Images and plots are written to files the user names, once or whenever they change. An
-**export** of a job (`{node, path, plot}`) names a target which returns an image or a
+Images, plots and tables are written to files the user names, once or whenever they change. An
+**export** of a job (`{node, path, plot}`) names a target which returns an image, a
 plot (a `PIL.Image`, `plexure.Image`, an `@image` array, matplotlib, plotnine or a
-composition) and a path pattern, which may be empty; every combination writes its file. Results which are
+composition) or a table (a Polars data frame, or an array of one or two axes) and a path pattern, which may be empty; every combination writes its file. Results which are
 inside structured values, overlays drawn on images and plots drawn by plugins are not
 written; an interactive plot is written as the code draws it, not at the tab's zoom.
 
@@ -2677,6 +2677,15 @@ written; an interactive plot is written as the code draws it, not at the tab's z
   `vmin` and `vmax` applied, 8 bits per channel (one for gray, two with alpha, three,
   four; TIFF has no gray with alpha, which is written as RGBA); plots are written as
   the figure's own picture, or at `plot`'s size, or as SVG.
+- **Tables** are written as `.csv`, `.tsv`, `.parquet`, `.arrow` or `.feather` (the Arrow
+  IPC file format), `.json` (a list of rows), `.ndjson` or `.xlsx`; the default pattern ends
+  in `.csv`. The whole table is written, at full precision: what the tab hides, its sort
+  order and formats do not count. The worker writes the file: data frames with Polars
+  (CSV and TSV refuse nested columns; `.xlsx` needs `xlsxwriter`), arrays with all their
+  columns, named as in the tab, as CSV, TSV, JSON or NDJSON without Polars (dates and
+  durations as text; `NaN` and infinity are null in JSON), and as Parquet, Arrow or Excel
+  only where the script has imported Polars. A table inside a structured value is not
+  written. The bytes go to the session like pictures (`ImageQuery::file`).
 - **Refused** when the job is saved or started, with the reason: a node which is no
   target or returns no image or plot, an extension that does not fit the node (SVG of an
   image), a placeholder that names nothing, no `{index}` for a batch, a pattern which
@@ -2732,8 +2741,8 @@ written; an interactive plot is written as the code draws it, not at the tab's z
   the job is sent, stays open with the same rows until the job has finished with nothing
   waiting. `plexure job` lists pending files, `plexure job confirm ID [PATH…]` and
   `plexure job discard ID [PATH…]` write or drop them (all of the job without paths).
-- **Export from a tab**: the context menu of an image or plot tab (not of tables, values
-  or plugin views) has "Export…" and "Add exporter…". The window has the base directory
+- **Export from a tab**: the context menu of an image, plot or table tab (not of values,
+  plugin views, stored results or things inside a structured value) has "Export…" and "Add exporter…". The window has the base directory
   (the root by default, "Folder…" picks another), the file pattern (empty, with the default
   `{node}.png`, `{index}` added for a batch, as its hint), for a plot its own size or a fixed one,
   the `confirm` nodes the result needs (to be ticked), and the whole path of the first file,
@@ -2744,7 +2753,7 @@ written; an interactive plot is written as the code draws it, not at the tab's z
   named like the tab, both with `freeze` set to the context the tab is shown from (its
   fixed values, else its scope's) and the target's parameters fixed to what that
   context has. The job editor has a checkbox and pattern field for each target which is an
-  image or plot.
+  image, plot or table.
 - The **Runs** view marks the runs of jobs with 🔁, whose hover names the job and
   the combination; `plexure runs` adds `[job NAME: VALUES]`.
 - Actions: `save_job {job, freeze}` (an automatic job of the file shown: with the id of a saved

@@ -410,7 +410,10 @@ impl Job {
         let batch = node_named(&wide, node)
             .and_then(|id| wide.node(id))
             .is_some_and(|n| n.image.as_ref().is_some_and(|i| i.batch.is_some()));
-        default_pattern(batch, &varying)
+        let table = node_named(&wide, node)
+            .and_then(|id| wide.node(id))
+            .is_some_and(|n| n.view == Some(crate::graph::ViewKind::Table));
+        default_pattern(table, batch, &varying)
     }
 
     /// Why each of the exports of this job is refused (`None`: it is fine), in
@@ -601,12 +604,16 @@ fn node_named(graph: &Graph, name: &str) -> Option<NodeId> {
 pub fn exportable(node: &crate::graph::Node) -> bool {
     matches!(
         node.view,
-        Some(crate::graph::ViewKind::Image | crate::graph::ViewKind::Plot)
+        Some(
+            crate::graph::ViewKind::Image
+                | crate::graph::ViewKind::Plot
+                | crate::graph::ViewKind::Table
+        )
     )
 }
 
 /// The nodes a job may compute: those which keep results, and those whose
-/// images and plots it may write to files.
+/// images, plots and tables it may write to files.
 pub fn candidates(graph: &Graph) -> Vec<NodeId> {
     let nodes = graph.nodes().iter();
     let wanted = |n: &&crate::graph::Node| n.storage.any() || exportable(n);
@@ -1123,9 +1130,14 @@ fn export_tasks(
     let mut ids = Vec::new();
     for export in &resolved.exports {
         let given = &running.job.exports[export.index];
-        let image = match states.get(export.node.0) {
+        let table = export.format.is_table();
+        let result = match states.get(export.node.0) {
+            Some(NodeState::Done { run, output, .. }) if table => match &output.table {
+                Some(_) => Ok((*run, None)),
+                None => Err("the result is no table".to_owned()),
+            },
             Some(NodeState::Done { run, output, .. }) => match &output.image {
-                Some(info) => Ok((*run, (**info).clone())),
+                Some(info) => Ok((*run, Some((**info).clone()))),
                 None => Err(output
                     .image_error
                     .clone()
@@ -1133,11 +1145,12 @@ fn export_tasks(
             },
             _ => Err("it has no result".to_owned()),
         };
-        match image {
+        match result {
             Ok((run, info)) => {
                 *last_task += 1;
                 let plot = info
-                    .figure
+                    .as_ref()
+                    .is_some_and(|i| i.figure)
                     .then(|| export.format.plot_render(given.plot))
                     .flatten();
                 outbox.push(ExportTask {
