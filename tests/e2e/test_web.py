@@ -562,12 +562,60 @@ def test_a_plot_is_copied_to_the_clipboard(page: Page, serve_script):
     expect(canvas).to_have_attribute("data-images", shown, timeout=30_000)
     click_at(page, canvas, "data-plot-settings", "copy image of plot")
     # The picture as shown: an interactive plot at the size of its tab.
-    page.wait_for_function(
-        "async () => (await navigator.clipboard.read())"
-        ".some(item => item.types.includes('image/png'))"
-    )
+    wait_copied(page, "image/png")
     size = copied_image(page)
     assert size and min(size) > 100
+    assert errors == []
+
+
+TABLE = """
+import polars as pl
+from plexure import node
+
+@node()
+def frame() -> pl.DataFrame:
+    return pl.DataFrame({"n": pl.int_range(150, eager=True)})
+"""
+
+
+def wait_copied(page: Page, mime: str):
+    """Waits until the clipboard has something of the type ``mime``."""
+    found = """async mime => (await navigator.clipboard.read())
+        .some(item => item.types.includes(mime))"""
+    # Polled here, as in ``wait_saved``.
+    for _ in range(300):
+        if page.evaluate(found, mime):
+            return
+        page.wait_for_timeout(100)
+    raise AssertionError(f"nothing of the type {mime} on the clipboard")
+
+
+def copied_table(page: Page) -> dict[str, str]:
+    """The text on the clipboard, by its type."""
+    wait_copied(page, "text/html")
+    return page.evaluate("""async () => {
+        const [item] = await navigator.clipboard.read();
+        const found = {};
+        for (const type of item.types) {
+            found[type] = await (await item.getType(type)).text();
+        }
+        return found;
+    }""")
+
+
+def test_a_table_is_copied_to_the_clipboard(page: Page, serve_script):
+    _, url = serve_script(TABLE)
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    errors = open_app(page, url)
+    canvas = page.locator("canvas#plexure_canvas")
+
+    click_at(page, canvas, "data-table-buttons", "frame")
+    click_at(page, canvas, "data-plot-settings", "copy table of frame")
+    # More than 100 rows ask first.
+    click_at(page, canvas, "data-plot-settings", "copy the rows")
+    copied = copied_table(page)
+    assert copied["text/plain"].splitlines() == ["n", *map(str, range(150))]
+    assert "<table>" in copied["text/html"]
     assert errors == []
 
 

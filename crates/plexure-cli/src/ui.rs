@@ -55,6 +55,9 @@ struct LocalBackend {
     /// How much of the log the app was handed.
     logged: LogCursor,
     ran: LogCursor,
+    /// Kept, as on X11 and Wayland what is copied is gone with it.
+    clipboard: Option<arboard::Clipboard>,
+    copied: Option<Result<(), String>>,
 }
 
 impl Backend for LocalBackend {
@@ -95,6 +98,20 @@ impl Backend for LocalBackend {
         } else {
             self.session.query(query, false, answer);
         }
+    }
+
+    fn copy_table(&mut self, ctx: &Context, html: String, text: String) {
+        let clipboard = match &mut self.clipboard {
+            Some(clipboard) => Ok(clipboard),
+            none => arboard::Clipboard::new().map(|c| none.insert(c)),
+        };
+        let done = clipboard.and_then(|c| c.set_html(html, Some(text)));
+        self.copied = Some(done.map_err(|e| e.to_string()));
+        ctx.request_repaint();
+    }
+
+    fn poll_copied(&mut self, _: &Context) -> Option<Result<(), String>> {
+        self.copied.take()
     }
 
     fn poll_replies(&mut self, _: &Context) -> Vec<UiReply> {
@@ -197,6 +214,8 @@ pub fn run(source: Source) -> eframe::Result {
                     watcher: None,
                     seen,
                     graph_version,
+                    clipboard: None,
+                    copied: None,
                     replies: channel(),
                     logged: LogCursor::default(),
                     ran: LogCursor::default(),

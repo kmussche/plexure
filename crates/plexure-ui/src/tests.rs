@@ -9828,3 +9828,115 @@ fn a_table_tab_is_exported_as_a_csv_file_by_default() {
     type_in_field(&mut harness, "path of the export", "curves.png");
     assert!(disabled(&harness, "export"));
 }
+
+/// A session with a data frame of `rows` rows, its table open.
+fn with_rows(rows: u64) -> (Mock, Harness<'static, PlexureApp>) {
+    let mut g = GraphBuilder::new();
+    g.add_node("frame", None, vec![], "polars.DataFrame")
+        .unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    let run = mock.run_of(0);
+    mock.0.borrow_mut().table_rows = Some(rows);
+    let column = |name: &str| Column {
+        name: name.into(),
+        dtype: "String".into(),
+    };
+    mock.update(|s| {
+        s.engine.done(
+            run,
+            Output {
+                text: format!("{rows} rows × 2 columns"),
+                ty: "DataFrame".into(),
+                table: Some(TableInfo {
+                    rows,
+                    array: false,
+                    columns: [column("a"), column("b")].into(),
+                }),
+                ..Output::default()
+            },
+        )
+    });
+    steps(&mut harness);
+    harness.get_by_label("show table of frame").click();
+    steps(&mut harness);
+    (mock, harness)
+}
+
+fn copied_tables(mock: &Mock) -> Vec<(String, String)> {
+    mock.0.borrow().copied_tables.clone()
+}
+
+#[test]
+fn a_small_table_is_copied_at_once() {
+    let (mock, mut harness) = with_rows(3);
+    harness.get_by_label("copy table of frame").click();
+    steps(&mut harness);
+    let copied = copied_tables(&mock);
+    assert_eq!(copied.len(), 1);
+    let (html, text) = &copied[0];
+    assert_eq!(text, "a\tb\nc0 r0\tc1 r0\nc0 r1\tc1 r1\nc0 r2\tc1 r2\n");
+    assert!(html.contains("<th>a</th><th>b</th>"), "{html}");
+    assert!(html.contains("<td>c0 r2</td><td>c1 r2</td>"), "{html}");
+    assert!(has(&harness, "Copied"));
+}
+
+#[test]
+fn copying_many_rows_asks_first_and_takes_every_page() {
+    let (mock, mut harness) = with_rows(2500);
+    harness.get_by_label("copy table of frame").click();
+    steps(&mut harness);
+    assert!(has(&harness, "Copy all 2500 rows of frame to the clipboard?"));
+    assert_eq!(copied_tables(&mock), []);
+    harness.get_by_label("Cancel").click();
+    steps(&mut harness);
+    assert!(!has(&harness, "Copy 2500 rows"));
+
+    harness.get_by_label("copy table of frame").click();
+    steps(&mut harness);
+    harness.get_by_label("Copy 2500 rows").click();
+    for _ in 0..4 {
+        steps(&mut harness);
+    }
+    let copied = copied_tables(&mock);
+    assert_eq!(copied.len(), 1);
+    let lines: Vec<&str> = copied[0].1.lines().collect();
+    assert_eq!((lines.len(), lines[2500]), (2501, "c0 r2499\tc1 r2499"));
+}
+
+#[test]
+fn a_hundred_rows_need_no_question() {
+    let (mock, mut harness) = with_rows(100);
+    harness.get_by_label("copy table of frame").click();
+    steps(&mut harness);
+    assert_eq!(copied_tables(&mock).len(), 1);
+}
+
+#[test]
+fn a_copy_the_browser_refuses_is_offered_to_another_click() {
+    let (mock, mut harness) = with_rows(3);
+    mock.0.borrow_mut().clipboard_refuses = Some("not allowed".into());
+    harness.get_by_label("copy table of frame").click();
+    steps(&mut harness);
+    assert!(has(&harness, "Not copied yet: not allowed"));
+    harness.get_by_label("Copy now").click();
+    steps(&mut harness);
+    let copied = copied_tables(&mock);
+    assert_eq!(copied.len(), 2);
+    assert_eq!(copied[0], copied[1]);
+    assert!(!has(&harness, "Copy now"));
+}
+
+#[test]
+fn a_copy_has_the_columns_and_order_of_the_tab_and_is_in_the_tab_menu() {
+    let (mock, mut harness) = with_rows(3);
+    // Sorted by `a`, descending.
+    for label in ["sort by a", "sort by a (ascending)"] {
+        harness.get_by_label(label).click();
+        steps(&mut harness);
+    }
+    tab_menu(&mut harness, &format!("{} frame", icons::TABLE));
+    harness.get_by_label("Copy table").click();
+    steps(&mut harness);
+    let copied = copied_tables(&mock);
+    assert_eq!(copied[0].1, "a\tb\nc0 r2\tc1 r2\nc0 r1\tc1 r1\nc0 r0\tc1 r0\n");
+}

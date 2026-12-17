@@ -133,6 +133,14 @@ pub struct MockState {
     /// How many reports of diagnostics were asked for, and those not yet
     /// delivered.
     pub diagnoses_asked: usize,
+    /// The tables put on the clipboard, as HTML and text, and how many of them
+    /// were answered.
+    pub copied_tables: Vec<(String, String)>,
+    pub copies_answered: usize,
+    /// How many rows the data frames have, instead of [`ROWS`].
+    pub table_rows: Option<u64>,
+    /// Why the next one is refused.
+    pub clipboard_refuses: Option<String>,
     pub diagnoses: Vec<String>,
     pub paths: Vec<PathListing>,
     pub engine: Engine,
@@ -513,11 +521,12 @@ impl Mock {
             state.pages.push(page);
             return;
         }
-        let end = (query.offset + u64::from(query.limit)).min(ROWS);
+        let rows = state.table_rows.unwrap_or(ROWS);
+        let end = (query.offset + u64::from(query.limit)).min(rows);
         let rows = (query.offset..end)
             .map(|i| {
                 let i = match query.sort {
-                    Some(s) if s.descending => ROWS - 1 - i,
+                    Some(s) if s.descending => rows - 1 - i,
                     _ => i,
                 };
                 (0..2)
@@ -781,6 +790,22 @@ impl Backend for Mock {
     }
     fn computes_in_browser(&self) -> bool {
         self.0.borrow().in_browser
+    }
+    fn copy_table(&mut self, ctx: &Context, html: String, text: String) {
+        let mut state = self.0.borrow_mut();
+        state.copied_tables.push((html, text));
+        ctx.request_repaint();
+    }
+    fn poll_copied(&mut self, _: &Context) -> Option<Result<(), String>> {
+        let mut state = self.0.borrow_mut();
+        if state.copied_tables.len() == state.copies_answered {
+            return None;
+        }
+        state.copies_answered += 1;
+        Some(match state.clipboard_refuses.take() {
+            Some(why) => Err(why),
+            None => Ok(()),
+        })
     }
     fn watch(&mut self, _: &Context, on_change: OnChange) {
         let mut state = self.0.borrow_mut();

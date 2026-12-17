@@ -496,6 +496,16 @@ def plot(frame: pl.DataFrame) -> Figure:
     return fig
 ```
 
+### Copying a table
+
+"Copy" in the bar of a table tab (or "Copy table" in the tab's context menu) puts the whole
+table on the clipboard, to paste into Excel, Word or PowerPoint. It is copied as the tab
+shows it: its order, the columns not hidden and its number formats (with a decimal point).
+Above 100 rows you are asked first. Cells are not selected one by one, and long texts are
+cut as in the tab: for everything, export the table to a file (see "Exporting images, plots
+and tables"). In the web UI the browser allows this only over HTTPS or on `localhost`
+(a forwarded port counts).
+
 ### Dates and times in tables
 
 Columns of dates, times, datetimes (with or without a time zone) and durations, and numpy

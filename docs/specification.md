@@ -2905,6 +2905,17 @@ The UI stays responsive however many rows there are: the data stays in the Pytho
 which sorts it, and only the rows around those in view are sent to the UI. Sorting a very
 large data frame takes a moment, during which a spinner is shown.
 
+## Copying a table
+"Copy" in the bar of a table tab, and "Copy table" in the tab's context menu, put the whole
+table on the clipboard as HTML (which Word, PowerPoint and Excel paste as a table) and as
+tab-separated text. It is as the tab shows it: its sort order, the columns not hidden, the
+formats of floats and times, long texts cut as in the cells; null cells are empty, and there
+are no row numbers. Numbers have a decimal point. Above 100 rows the user is asked first
+("Copy N rows"). The rows are fetched in pages of 1000, with a count and "Cancel". It works
+for data frames, arrays and stored results; there is no selection of cells. A browser gives
+a page the clipboard only over HTTPS or on `localhost`, and may refuse when the click was
+too long ago: a window then offers "Copy now".
+
 ## Arrays as tables
 A result which is a numpy array, a torch tensor or a jax array of one or two axes, and
 not decorated with `image`, is shown like a data frame, with the same "Show table" button

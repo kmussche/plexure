@@ -687,6 +687,8 @@ mod web {
         replies: Rc<RefCell<Vec<UiReply>>>,
         /// The server answered about memory before.
         stats_answered: Rc<Cell<bool>>,
+        /// Whether the browser took the last table, once it has said.
+        copied: Rc<Cell<Option<Result<(), String>>>>,
     }
 
     /// Actions which have to reach the server in the order they were sent (see
@@ -1011,9 +1013,61 @@ mod web {
         }
     }
 
+    /// What a JavaScript error says.
+    fn said(error: &JsValue) -> String {
+        let error = error.dyn_ref::<js_sys::Error>();
+        error.map_or_else(
+            || "the browser refused".to_owned(),
+            |e| String::from(e.message()),
+        )
+    }
+
+    /// Writes both forms to the clipboard as one item.
+    fn write_clipboard(html: &str, text: &str) -> Result<js_sys::Promise, String> {
+        let window = web_sys::window().ok_or("there is no window")?;
+        if !window.is_secure_context() {
+            return Err("the browser only allows this over HTTPS or on localhost".into());
+        }
+        let items = js_sys::Object::new();
+        for (mime, content) in [("text/html", html), ("text/plain", text)] {
+            let parts = js_sys::Array::of1(&JsValue::from_str(content));
+            let options = web_sys::BlobPropertyBag::new();
+            options.set_type(mime);
+            let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &options)
+                .map_err(|e| said(&e))?;
+            js_sys::Reflect::set(&items, &JsValue::from_str(mime), &blob)
+                .map_err(|e| said(&e))?;
+        }
+        let item = web_sys::ClipboardItem::new_with_record_from_str_to_blob_promise(&items)
+            .map_err(|e| said(&e))?;
+        let items = js_sys::Array::of1(&item);
+        Ok(window.navigator().clipboard().write(&items))
+    }
+
     impl Backend for ServerBackend {
         fn computes_in_browser(&self) -> bool {
             true
+        }
+
+        fn copy_table(&mut self, ctx: &Context, html: String, text: String) {
+            let (copied, ctx) = (self.copied.clone(), ctx.clone());
+            // Asked at once, while the browser still counts the click.
+            let written = write_clipboard(&html, &text);
+            wasm_bindgen_futures::spawn_local(async move {
+                let done = match written {
+                    Ok(promise) => wasm_bindgen_futures::JsFuture::from(promise)
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| said(&e)),
+                    Err(why) => Err(why),
+                };
+                copied.set(Some(done));
+                ctx.request_repaint();
+            });
+        }
+
+        fn poll_copied(&mut self, _: &Context) -> Option<Result<(), String>> {
+            self.copied.take()
         }
 
         fn offline(&self) -> bool {

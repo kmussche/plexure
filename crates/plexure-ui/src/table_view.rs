@@ -8,6 +8,7 @@
 //! of the new one are there.
 
 use crate::spinner::spinner;
+use crate::table_copy::{self, TableCopy};
 use crate::tab_values::Fixed;
 use crate::table_widget::{self, Cell, Look, RowState, Rows, Table, TableSettings};
 use crate::value_view::{NotThere, Target, target_item};
@@ -91,6 +92,29 @@ impl TableView {
         }
     }
 
+    /// What "Copy" copies: the data frame of `run`, as the tab shows it.
+    pub(crate) fn copy_of(
+        &self,
+        app: &PlexureApp,
+        target: &Target,
+        run: u64,
+        info: &TableInfo,
+    ) -> TableCopy {
+        let mut query = table_copy::first_query(run, &target.path, self.sort_of(info));
+        if target.stored {
+            let mut nodes = app.snapshot.graph.nodes().iter();
+            query.stored = nodes.find(|n| n.name == target.node).map(|n| n.id);
+        }
+        TableCopy::new(
+            target.clone(),
+            app.snapshot.graph_version,
+            info.columns.to_vec(),
+            self.settings.clone(),
+            info.rows,
+            query,
+        )
+    }
+
     /// Drops the rows.
     pub(crate) fn unload(&mut self) {
         self.page = None;
@@ -158,6 +182,21 @@ impl TableView {
                 .min(plexure_core::table::MAX_PAGE),
         })
     }
+}
+
+/// The columns of `info` which the tab does not hide.
+fn columns_of(view: &TableView, info: &TableInfo) -> Vec<usize> {
+    view.settings.visible(&info.columns)
+}
+
+/// The result and data frame the tab of `target` shows now, if there is one.
+pub(crate) fn current(
+    app: &mut PlexureApp,
+    target: &Target,
+    view: &TableView,
+) -> Option<(u64, TableInfo)> {
+    let (run, item) = target_item(app, target, view.fixed.context()).ok()?;
+    Some((run, item.table?))
 }
 
 /// The tab of a data frame.
@@ -322,6 +361,11 @@ fn contents(
             Some(&mut app.hide_column_types),
         );
         view.settings = settings;
+        // Of the result shown, not of the one before.
+        let copyable = !updating && fetches && !columns_of(view, &info).is_empty();
+        if table_copy::button(app, ui, target, node, copyable) {
+            app.start_copy(ui.ctx(), view.copy_of(app, target, run, &info));
+        }
         if selectable {
             let enabled = mark.is_some() && connected;
             let button = ui.add_enabled(enabled, egui::Button::new("✖"));

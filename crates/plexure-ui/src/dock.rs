@@ -743,6 +743,18 @@ impl TabViewer for Viewer<'_> {
             }
             ui.close();
         }
+        if let Tab::Table(target) = tab
+            && let Some(view) = self.app.tables.remove(target)
+        {
+            if let Some((run, info)) = crate::table_view::current(self.app, target, &view)
+                && ui.button("Copy table").clicked()
+            {
+                let copy = view.copy_of(self.app, target, run, &info);
+                self.app.start_copy(ui.ctx(), copy);
+                ui.close();
+            }
+            self.app.tables.insert(target.clone(), view);
+        }
         if self.app.exportable(tab) {
             let enabled = self.app.connected();
             let button = ui.add_enabled(enabled, egui::Button::new("Export…"));

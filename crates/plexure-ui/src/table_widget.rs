@@ -151,7 +151,7 @@ fn local_zone(ui: &Ui) -> TimeZone {
 }
 
 /// The text of a cell, in the formats of `settings`, and whether it is weak.
-fn cell_text(
+pub(crate) fn cell_text(
     settings: &TableSettings,
     column: &Column,
     cell: Cell,

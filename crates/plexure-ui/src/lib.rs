@@ -46,6 +46,7 @@ mod status;
 mod jobs_view;
 mod journal_view;
 mod tab_values;
+mod table_copy;
 mod table_view;
 mod table_widget;
 mod value_view;
@@ -154,6 +155,12 @@ pub trait Backend {
     /// for [`UiReply::Stats`], which the app asks for once a second and which is
     /// not worth a frame.
     fn poll_replies(&mut self, ctx: &Context) -> Vec<UiReply>;
+    /// Puts a table on the clipboard, as HTML and as tab-separated text (which
+    /// `egui` cannot). Answered through [`Backend::poll_copied`].
+    fn copy_table(&mut self, ctx: &Context, html: String, text: String);
+    /// Whether the last [`Backend::copy_table`] worked, once that is known. Like
+    /// [`Backend::poll`], an implementation has to get a repaint requested.
+    fn poll_copied(&mut self, ctx: &Context) -> Option<Result<(), String>>;
     /// What was logged since the last call. Like [`Backend::poll`], an
     /// implementation has to get a repaint requested.
     fn poll_logs(&mut self, _ctx: &Context) -> Vec<LogUpdate> {
@@ -325,6 +332,8 @@ pub struct PlexureApp {
     file_picker: Option<file_picker::FilePicker>,
     /// The window writing the image or plot of a tab to a file, while open.
     export_dialog: Option<export_dialog::ExportDialog>,
+    table_copy: Option<table_copy::TableCopy>,
+    table_copied: Option<table_copy::Said>,
     list_search: Option<pick_list::ListSearch>,
     /// The folders picked from before, by what they were for.
     recent_places: file_picker::Places,
@@ -439,6 +448,8 @@ impl Default for PlexureApp {
             files: file_view::FileBrowser::default(),
             file_picker: None,
             export_dialog: None,
+            table_copy: None,
+            table_copied: None,
             list_search: None,
             recent_places: file_picker::Places::new(),
             log: log_view::Log::default(),
@@ -707,6 +718,7 @@ impl PlexureApp {
     /// The session can no longer be reached: what was asked will not be answered.
     fn disconnected(&mut self) {
         self.tables.values_mut().for_each(|v| v.stop_waiting());
+        self.table_copy.iter_mut().for_each(|c| c.stop_waiting());
         self.images.values_mut().for_each(|v| v.stop_waiting());
         self.values.forget_unanswered();
         self.plugins.iter_mut().for_each(|p| p.stop_waiting());
@@ -1207,6 +1219,7 @@ impl PlexureApp {
             self.runs.receive(update);
         }
         for page in pages {
+            self.copy_receive(ctx, &page);
             for table in self.tables.values_mut() {
                 table.receive(&page);
             }
@@ -1316,6 +1329,7 @@ impl PlexureApp {
         self.handle_requests(ui.ctx());
         session_settings::show(self, ui.ctx());
         export_dialog::show(self, ui.ctx());
+        table_copy::show(self, ui.ctx());
         file_picker::show(self, ui.ctx());
         clear_dialog::show(self, ui.ctx());
         database_view::dialog(self, ui.ctx());
