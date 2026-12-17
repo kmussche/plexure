@@ -538,6 +538,39 @@ def test_plots_are_shown(page: Page, serve_script):
     assert errors == []
 
 
+def copied_image(page: Page) -> list[int] | None:
+    """The size of the picture on the clipboard, if there is one."""
+    return page.evaluate("""async () => {
+        for (const item of await navigator.clipboard.read()) {
+            if (item.types.includes("image/png")) {
+                const bitmap = await createImageBitmap(await item.getType("image/png"));
+                return [bitmap.width, bitmap.height];
+            }
+        }
+        return null;
+    }""")
+
+
+def test_a_plot_is_copied_to_the_clipboard(page: Page, serve_script):
+    _, url = serve_script(PLOT)
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    errors = open_app(page, url)
+    canvas = page.locator("canvas#plexure_canvas")
+
+    click_at(page, canvas, "data-image-buttons", "plot")
+    shown = re.compile(r'"size":\[400,300\]')
+    expect(canvas).to_have_attribute("data-images", shown, timeout=30_000)
+    click_at(page, canvas, "data-plot-settings", "copy image of plot")
+    # The picture as shown: an interactive plot at the size of its tab.
+    page.wait_for_function(
+        "async () => (await navigator.clipboard.read())"
+        ".some(item => item.types.includes('image/png'))"
+    )
+    size = copied_image(page)
+    assert size and min(size) > 100
+    assert errors == []
+
+
 # --- Keeping state ----------------------------------------------------------------
 
 

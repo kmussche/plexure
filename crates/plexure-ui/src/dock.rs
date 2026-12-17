@@ -733,6 +733,16 @@ impl TabViewer for Viewer<'_> {
         if tab_values::tab_node(tab).is_none() {
             return;
         }
+        if let Tab::Image(target) = tab
+            && let Some(view) = self.app.images.get(target)
+            && view.has_picture()
+            && ui.button("Copy image").clicked()
+        {
+            if let Some(picture) = view.picture() {
+                ui.ctx().copy_image(picture);
+            }
+            ui.close();
+        }
         if self.app.exportable(tab) {
             let enabled = self.app.connected();
             let button = ui.add_enabled(enabled, egui::Button::new("Export…"));

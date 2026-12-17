@@ -8,6 +8,7 @@
 
 use crate::icons;
 use crate::plugin::FrameDrawing;
+use std::sync::Arc;
 use egui::{
     Color32, ColorImage, Context, CursorIcon, Event, Key, Modifiers, PointerButton, Pos2, Rect,
     Sense, TextureHandle, TextureOptions, Ui, Vec2,
@@ -91,6 +92,8 @@ pub(crate) struct Live {
     frame: Frame,
     /// Its picture, with the size it was asked for.
     texture: Option<(TextureHandle, Size)>,
+    /// The pixels of that, for the clipboard.
+    picture: Option<Arc<ColorImage>>,
     /// Pixels not yet made into the picture.
     pixels: Option<(ColorImage, Size)>,
     /// Pictures received.
@@ -122,6 +125,16 @@ impl Live {
             self.overrides = (layout, aspect);
             self.stale = true;
         }
+    }
+
+    /// The picture shown, if one has arrived.
+    pub(crate) fn picture(&self) -> Option<&ColorImage> {
+        self.picture.as_deref()
+    }
+
+    /// The same, to be kept while this is in use.
+    pub(crate) fn shared_picture(&self) -> Option<Arc<ColorImage>> {
+        self.picture.clone()
     }
 
     /// Whether the plot lays itself out, so that its layout cannot be chosen.
@@ -199,6 +212,7 @@ impl Live {
                 drawing: self.drawing.take(),
                 run,
                 texture: self.texture.take(),
+                picture: self.picture.take(),
                 frames: self.frames,
                 stale: true,
                 size: self.size,
@@ -284,6 +298,8 @@ impl Live {
         let size = self.size.unwrap_or(full);
 
         if let Some((image, size)) = self.pixels.take() {
+            let image = Arc::new(image);
+            self.picture = Some(Arc::clone(&image));
             match &mut self.texture {
                 Some((texture, shown)) => {
                     texture.set(image, TextureOptions::LINEAR);

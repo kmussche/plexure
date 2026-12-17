@@ -939,6 +939,14 @@ plexure job fit threshold=0.1,0.2,0.5 size=8:32:8
 plexure job fit --scope Sweep threshold=0.1,0.2   # the other values are those of Sweep
 ```
 
+#### Copying images and plots
+
+"Copy" in the bar of an image or plot tab (or "Copy image" in the tab's context menu) puts
+the whole picture on the clipboard, without overlays, to paste into a document or slide. A
+plot is copied as it is drawn: for a sharper one of an interactive plot, make the tab larger,
+or turn "Interactive" off and choose a fixed size. In the web UI the browser allows this only
+over HTTPS or on `localhost` (a forwarded port counts).
+
 #### Exporting images and plots
 
 A job can also write the images and plots it computes to files. In the job editor, the

@@ -2980,6 +2980,14 @@ Only the image in view is transferred to the UI; the data stays in the Python wo
 A large one is prepared for drawing over several frames, so that the UI keeps responding;
 meanwhile the image shown before stays.
 
+**Copying.** The "Copy" button of an image or plot tab, and "Copy image" in the tab's context
+menu, put the picture on the clipboard. It is the whole picture at the resolution the tab
+has it in, whatever zooming and panning leave in view: an image with `vmin` and `vmax`
+applied, the figure or interactive plot as last drawn (at the size of the tab), an SVG
+rendered at twice its own size (at most 8192 pixels a side). Overlays, records and tooltips,
+which are drawn over the picture, are not in it. Views drawn by plugins cannot be copied.
+Browsers only give a page the clipboard over HTTPS or on `localhost`.
+
 ### Overlays
 Shapes can be drawn on images. They are dataclasses in image pixels, `(0, 0)` being the
 top left corner of the first pixel:

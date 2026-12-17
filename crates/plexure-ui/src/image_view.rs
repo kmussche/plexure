@@ -17,7 +17,7 @@ use crate::tab_values::Fixed;
 use crate::value_view::{self, NotThere, Target, done_in, not_done_in, target_item};
 use crate::{PlexureApp, updating_overlay};
 use egui::{
-    Color32, Context, Pos2, Rect, Sense, TextureFilter, TextureHandle, TextureOptions, Ui, Vec2,
+    Color32, ColorImage, Context, Pos2, Rect, Sense, TextureFilter, TextureHandle, TextureOptions, Ui, Vec2,
 };
 use plexure_core::ItemState;
 use plexure_core::tree::Path;
@@ -418,6 +418,34 @@ impl ImageView {
         self.overlays.clear();
     }
 
+    /// Whether [`Self::picture`] has something to give.
+    pub(crate) fn has_picture(&self) -> bool {
+        match (&self.live, &self.loaded) {
+            (Some(live), _) => live.picture().is_some(),
+            (None, Some(loaded)) => loaded.content.size().is_some(),
+            (None, None) => false,
+        }
+    }
+
+    /// What the tab shows, whole and at its own resolution: not what zooming
+    /// and panning leave in view, and without what is drawn over it.
+    pub(crate) fn picture(&self) -> Option<ColorImage> {
+        if let Some(live) = &self.live {
+            return live.picture().cloned();
+        }
+        let loaded = self.loaded.as_ref()?;
+        match &loaded.content {
+            Content::Raster { pixels, .. } => {
+                let range = loaded.info.range(pixels.dtype);
+                let size = [pixels.width, pixels.height];
+                let colors = pixels.rgba(0, 0, size[0], size[1], range, clipboard_color);
+                Some(ColorImage::new(size.map(|n| n as usize), colors))
+            }
+            Content::Svg(svg) => rasterize(&svg.tree),
+            Content::Error(_) => None,
+        }
+    }
+
     /// The query to send for the wanted image of `run`, unless it is there or one is
     /// on the way (one at a time while stepping through a batch or resizing).
     fn missing(&self, run: u64, path: &Path, plot: Option<PlotRender>) -> Option<ImageQuery> {
@@ -435,6 +463,45 @@ impl ImageView {
             || self.next.as_ref().is_some_and(|l| l.query.run == run);
         (!there && !busy).then_some(query)
     }
+}
+
+/// A pixel as `egui` is to be given it, so that the clipboard gets it as it is.
+fn clipboard_color([r, g, b, a]: [u8; 4]) -> Color32 {
+    // The web backend of eframe writes the bytes as they are, the native one
+    // takes the premultiplication out.
+    if cfg!(target_arch = "wasm32") {
+        Color32::from_rgba_premultiplied(r, g, b, a)
+    } else {
+        Color32::from_rgba_unmultiplied(r, g, b, a)
+    }
+}
+
+/// An SVG as pixels, larger than its own size so that it stays sharp where it is
+/// pasted.
+fn rasterize(tree: &usvg::Tree) -> Option<ColorImage> {
+    let size = tree.size();
+    let longest = size.width().max(size.height());
+    let scale = SVG_COPY_SCALE.min(SVG_COPY_MAX / longest);
+    let side = |n: f32| (n * scale).round().max(1.0) as u32;
+    let mut pixmap = tiny_skia::Pixmap::new(side(size.width()), side(size.height()))?;
+    let transform = tiny_skia::Transform::from_scale(scale, scale);
+    resvg::render(tree, transform, &mut pixmap.as_mut());
+    let colors = pixmap.pixels().iter().map(|p| {
+        let c = p.demultiply();
+        clipboard_color([c.red(), c.green(), c.blue(), c.alpha()])
+    });
+    let size = [pixmap.width() as usize, pixmap.height() as usize];
+    Some(ColorImage::new(size, colors.collect()))
+}
+
+/// The button which puts the picture on the clipboard; whether it was clicked.
+fn copy_button(app: &mut PlexureApp, ui: &mut Ui, node: &str, enabled: bool) -> bool {
+    let button = ui.add_enabled(enabled, egui::Button::new("Copy"));
+    let label = format!("copy image of {node}");
+    app.setting_rects.push((label.clone(), button.rect));
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
+    let button = button.on_hover_text("Copy the whole picture to the clipboard");
+    button.clicked()
 }
 
 /// The tab of an image.
@@ -601,6 +668,11 @@ fn contents(
             .clicked()
         {
             view.zoom = None;
+        }
+        if copy_button(app, ui, node, view.has_picture())
+            && let Some(picture) = view.picture()
+        {
+            ui.ctx().copy_image(picture);
         }
         if has_shapes {
             let mut show = !view.hide_overlays;
@@ -1183,10 +1255,17 @@ fn interactive(
     let offline = !run.map_or_else(|| app.connected(), |run| app.reaches(run));
     // Without a way to the figure it is only a picture, as while computed again.
     let reached = run.filter(|_| !offline);
+    // Of the frame before: the plot has `live` while its bar is drawn.
+    let picture = live.shared_picture();
     let (query, area, plot) = live.show(ui, node, reached, offline, &target.path, |ui| {
         // Plot settings are of matplotlib.
         if drawn {
             return;
+        }
+        if copy_button(app, ui, node, picture.is_some())
+            && let Some(picture) = &picture
+        {
+            ui.ctx().copy_image(ColorImage::clone(picture));
         }
         if offline {
             ui.add_enabled_ui(false, |ui| {
@@ -1302,6 +1381,11 @@ fn tile(
     );
     (rect, ctx.load_texture("plexure-image", image, options))
 }
+
+/// How much larger than its own size an SVG is copied, and the most pixels along a
+/// side of the copy.
+const SVG_COPY_SCALE: f32 = 2.0;
+const SVG_COPY_MAX: f32 = 8192.0;
 
 /// The most pixels along a side that a thumbnail is made of.
 const THUMBNAIL_PIXELS: u32 = 512;

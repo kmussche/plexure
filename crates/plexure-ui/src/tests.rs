@@ -9767,3 +9767,47 @@ fn a_note_says_what_it_cannot_restore_and_selects_a_scope_for_a_node_without_a_t
     steps(&mut harness);
     assert_eq!(all_scopes(&harness), ["Default"]);
 }
+
+/// The pictures put on the clipboard in the last frames, up to the first of
+/// `frames` which has one.
+fn copied_picture(harness: &mut Harness<'static, PlexureApp>) -> egui::ColorImage {
+    for _ in 0..4 {
+        harness.step();
+        for command in &harness.output().platform_output.commands {
+            if let egui::OutputCommand::CopyImage(image) = command {
+                return image.clone();
+            }
+        }
+    }
+    panic!("nothing was copied");
+}
+
+#[test]
+fn the_picture_of_a_tab_is_copied_at_its_own_resolution() {
+    let (_mock, mut harness) = with_open_image();
+    let shown = harness.state().shown_images()[0].clone();
+    harness.get_by_label("copy image of img").click();
+    let picture = copied_picture(&mut harness);
+    assert_eq!(picture.size, shown.size.map(|n| n as usize));
+}
+
+#[test]
+fn an_interactive_plot_is_copied() {
+    let (_mock, mut harness) = with_interactive_plot();
+    let shown = harness.state().shown_images()[0].clone();
+    harness.get_by_label("copy image of plot").click();
+    let picture = copied_picture(&mut harness);
+    let ppp = harness.ctx.pixels_per_point();
+    assert!((picture.size[0] as f32 - shown.view.width() * ppp).abs() <= 1.0);
+}
+
+#[test]
+fn an_svg_plot_is_copied_as_pixels() {
+    let (_mock, mut harness) = with_plot();
+    choose(&mut harness, "backend svg plot");
+    let shown = harness.state().shown_images()[0].clone();
+    harness.get_by_label("copy image of plot").click();
+    let picture = copied_picture(&mut harness);
+    // Twice its own size.
+    assert_eq!(picture.size, shown.size.map(|n| 2 * n as usize));
+}
