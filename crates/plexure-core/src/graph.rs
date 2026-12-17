@@ -1002,6 +1002,14 @@ impl Graph {
         }
     }
 
+    /// What makes a parameter "the same" across reloads: its label and type.
+    pub fn parameter_identity(&self, key: ParamKey) -> (String, String) {
+        (
+            self.parameter_label(key),
+            self.parameter_type(key).to_owned(),
+        )
+    }
+
     /// The type annotation of a parameter, as text.
     pub fn parameter_type(&self, key: ParamKey) -> &str {
         let ty = match key {

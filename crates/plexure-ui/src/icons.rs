@@ -68,6 +68,8 @@ pub(crate) const INHERITED: &str = "⬆";
 /// Parameter values a tab fixes.
 pub(crate) const PIN: &str = "📌";
 pub(crate) const DUPLICATE: &str = "🗐";
+/// A note of the journal.
+pub(crate) const NOTE: &str = "📝";
 /// A title of its own.
 pub(crate) const RENAME: &str = "✏";
 
@@ -137,4 +139,5 @@ pub(crate) const ALL: &[&str] = &[
     DUPLICATE,
     SET,
     INHERITED,
+    NOTE,
 ];

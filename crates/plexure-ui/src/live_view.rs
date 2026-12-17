@@ -1331,6 +1331,7 @@ fn details(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     if !has(RowItem::Stored) {
         stored_button(app, ui, id, false);
     }
+    note_button(app, ui, id);
     job_button(app, ui, id);
     disable_button(app, ui, id);
     if !has(RowItem::Debug) {
@@ -1455,6 +1456,26 @@ pub(crate) fn toggle_stored(app: &mut PlexureApp, id: NodeId) {
     let open = app.tables.get(&target).is_some_and(|t| t.open);
     if open || app.connected() {
         app.requests.push(Request::new(Tab::Table(target), false));
+    }
+}
+
+/// "Add note…", for nodes with a result: see [`crate::journal_view`].
+fn note_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+    let Some(name) = app.snapshot.graph.node(id).map(|n| n.name.clone()) else {
+        return;
+    };
+    let done = matches!(shown_state(app, id), Some(NodeState::Done { .. }));
+    let clicked = menu_entry(
+        ui,
+        done && app.connected(),
+        egui::Button::new(format!("{} Add note…", icons::NOTE)),
+        &format!("add note on {name}"),
+        "Write a note on this result into the journal, with the values it has",
+    );
+    if clicked {
+        let context = app.panel_context();
+        app.add_note(id, context);
+        ui.ctx().request_repaint();
     }
 }
 

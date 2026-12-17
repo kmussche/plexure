@@ -16,7 +16,7 @@ use crate::{
     PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view, tab_values,
     table_view, value_view,
 };
-use crate::{database_view, runs_view, statistics_view, jobs_view};
+use crate::{database_view, journal_view, runs_view, statistics_view, jobs_view};
 use egui::containers::menu::{MenuConfig, SubMenuButton};
 use egui::{Id, PopupCloseBehavior, Pos2, Rect, Ui, Vec2, WidgetText};
 use egui_dock::{
@@ -40,6 +40,8 @@ pub(crate) enum Tab {
     Jobs,
     /// What the database of results has.
     Database,
+    /// The notes written on results.
+    Journal,
     /// A panel of a plugin, such as the list of all pipelines.
     Panel {
         plugin: String,
@@ -86,17 +88,22 @@ impl Tab {
                 | Self::Logging
                 | Self::Jobs
                 | Self::Database
+                | Self::Journal
                 | Self::Panel { .. }
         )
     }
 
     fn belongs_in_main(&self) -> bool {
-        self.is_document() || matches!(self, Self::Graph | Self::Docs | Self::Database | Self::Jobs)
+        self.is_document()
+            || matches!(
+                self,
+                Self::Graph | Self::Docs | Self::Database | Self::Jobs | Self::Journal
+        )
     }
 }
 
 /// The panels which the "View" menu shows and hides, besides the file browser.
-pub(crate) const PANELS: [(Tab, &str); 7] = [
+pub(crate) const PANELS: [(Tab, &str); 8] = [
     (Tab::Graph, "Graph"),
     (Tab::Live, "Control"),
     (Tab::Runs, "Runs"),
@@ -104,6 +111,7 @@ pub(crate) const PANELS: [(Tab, &str); 7] = [
     (Tab::Jobs, "Jobs"),
     (Tab::Logging, "Logging"),
     (Tab::Database, "Database"),
+    (Tab::Journal, "Journal"),
 ];
 
 /// The least size of a pane, in points.
@@ -311,6 +319,7 @@ impl Docking {
             | Tab::Logging
             | Tab::Jobs
             | Tab::Database
+            | Tab::Journal
             | Tab::Panel { .. } => {
                 // With the other panels of the bottom area, if one is there.
                 let other = self
@@ -592,6 +601,7 @@ impl Viewer<'_> {
             Tab::Statistics => statistics_view::show(app, ui),
             Tab::Jobs => jobs_view::show(app, ui),
             Tab::Database => database_view::show(app, ui),
+            Tab::Journal => journal_view::show(app, ui),
             Tab::Logging => log_view::show(app, ui),
             Tab::Docs => docs_view::show(ui, &mut app.docs),
             Tab::Table(target) => table_view::show(app, ui, target),
@@ -689,6 +699,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Statistics => format!("{} Statistics", icons::STATISTICS).into(),
             Tab::Jobs => format!("{} Jobs", icons::JOB).into(),
             Tab::Database => format!("{} Database", icons::DATABASE).into(),
+            Tab::Journal => format!("{} Journal", icons::NOTE).into(),
             Tab::Panel { plugin, id } => self
                 .app
                 .plugins

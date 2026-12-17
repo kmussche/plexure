@@ -6,6 +6,7 @@ use http_body_util::BodyExt;
 use plexure_cli::session::Session;
 use plexure_cli::source::Source;
 use plexure_cli::web;
+use plexure_core::journal::{JournalChange, JournalQuery, JournalReply, Note};
 use plexure_core::{
     ActionRequest, Demand, NodeAction, NodeId, Origin, PageQuery, ROOT_CONTEXT, UiAction, UiQuery,
     UiReply,
@@ -4505,4 +4506,88 @@ fn disabled_nodes_stay_so_across_sessions() {
     assert_eq!(snapshot.disabled_nodes, ["first".to_owned()].into());
     again.act(NodeCommand::Enable, "first").unwrap();
     wait_until(&again, |s| finished(s, "second"));
+}
+
+fn journal(session: &Session, change: Option<JournalChange>) -> JournalReply {
+    session.journal(JournalQuery { change })
+}
+
+#[test]
+fn notes_are_kept_with_the_file_and_say_what_a_changed_code_cannot_restore() {
+    let code = "
+import plexure
+
+@plexure.node()
+def scaled(x: int, factor: int = 2) -> int:
+    return x * factor
+";
+    let path = script(code);
+    let first = session(&path);
+    assert_eq!(journal(&first, None).notes, Ok(Vec::new()));
+    let graph = first.snapshot().graph;
+    let scaled = graph.nodes()[0].id;
+    let values = plexure_core::journal::upstream_parameters(&graph, scaled)
+        .into_iter()
+        .map(|key| (graph.parameter_identity(key), Some("3".to_owned())))
+        .collect();
+    let note = Note {
+        id: 0,
+        node: "scaled".into(),
+        created_ms: 0,
+        text: "*odd*".into(),
+        values,
+    };
+    let added = journal(&first, Some(JournalChange::Add(note.clone())));
+    assert_eq!(added.changed, Some(Ok(())));
+    journal(&first, Some(JournalChange::Add(note)));
+    let notes = added.notes.unwrap();
+    assert!(notes[0].created_ms > 0);
+    let id = notes[0].id;
+    let edit = JournalChange::Edit {
+        id,
+        text: "**even**".into(),
+    };
+    let notes = journal(&first, Some(edit)).notes.unwrap();
+    assert_eq!(notes.len(), 2);
+    // The newest first.
+    assert!(notes[0].id > notes[1].id);
+    journal(&first, Some(JournalChange::Delete { id: notes[0].id }));
+    drop(first);
+
+    let again = session(&path);
+    let notes = journal(&again, None).notes.unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!((notes[0].id, notes[0].text.as_str()), (id, "**even**"));
+    let restored = notes[0].restore(&again.snapshot().graph);
+    assert_eq!(restored.problems, Vec::<String>::new());
+    assert_eq!(restored.values.len(), 2);
+
+    std::fs::write(&path, code.replace("factor: int = 2", "offset: int = 2").replace("x * factor", "x + offset")).unwrap();
+    again.reload();
+    let snapshot = wait_until(&again, |s| {
+        s.graph.parameter_keys().iter().any(|&k| s.graph.parameter_label(k) == "scaled.offset")
+    });
+    let restored = notes[0].restore(&snapshot.graph);
+    assert_eq!(
+        restored.problems,
+        [
+            "`scaled.factor` is not a parameter of `scaled` any more",
+            "`scaled.offset` is new: the note has no value of it",
+        ]
+    );
+    assert_eq!(restored.values.len(), 1);
+
+    std::fs::write(&path, code.replace("def scaled", "def other")).unwrap();
+    again.reload();
+    let snapshot = wait_until(&again, |s| names(s) == ["other"]);
+    let restored = notes[0].restore(&snapshot.graph);
+    assert_eq!(restored.node, None);
+    assert_eq!(restored.problems, ["the node `scaled` is not there any more"]);
+
+    let gone = JournalChange::Edit {
+        id: 99,
+        text: "x".into(),
+    };
+    let reply = journal(&again, Some(gone));
+    assert_eq!(reply.changed, Some(Err("the note is not there any more".into())));
 }

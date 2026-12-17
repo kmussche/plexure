@@ -42,6 +42,9 @@ pub const JOBS_TABLE: &str = "plexure_jobs";
 /// The table of the scopes of a script (see [`crate::scopes`]).
 pub const SCOPES_TABLE: &str = "plexure_scopes";
 
+/// The table of the notes written on results (see [`crate::journal`]).
+pub const NOTES_TABLE: &str = "plexure_notes";
+
 /// The table of the nodes switched off of each script; no results.
 pub const DISABLED_TABLE: &str = "plexure_disabled";
 

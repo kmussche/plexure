@@ -44,6 +44,7 @@ mod spinner;
 mod statistics_view;
 mod status;
 mod jobs_view;
+mod journal_view;
 mod tab_values;
 mod table_view;
 mod table_widget;
@@ -365,6 +366,8 @@ pub struct PlexureApp {
     confirm_clear: Option<NodeId>,
     /// The "Database" panel.
     database: database_view::DatabaseView,
+    /// The "Journal" panel and the window of a note.
+    journal: journal_view::JournalView,
     diagnosis: Option<diagnose_view::Diagnosis>,
     /// The "Jobs" panel.
     jobs: jobs_view::JobsView,
@@ -458,6 +461,7 @@ impl Default for PlexureApp {
             setting_rects: Vec::new(),
             confirm_clear: None,
             database: database_view::DatabaseView::default(),
+            journal: journal_view::JournalView::default(),
             diagnosis: None,
             jobs: jobs_view::JobsView::default(),
             requests: Vec::new(),
@@ -613,6 +617,7 @@ impl PlexureApp {
             self.selection.clear();
             self.highlighted = None;
             if new_file {
+                self.journal.other_file();
                 // The job being made is of another file.
                 self.jobs = jobs_view::JobsView::default();
                 self.load_file();
@@ -709,6 +714,7 @@ impl PlexureApp {
         self.export_dialog = None;
         self.confirm_clear = None;
         self.database.stop_waiting();
+        self.journal.stop_waiting();
     }
 
     /// The session can be reached again. It may be another one, as after a restart
@@ -1138,6 +1144,7 @@ impl PlexureApp {
                 UiReply::Search(search) => self.files.receive_search(search),
                 UiReply::Stats(stats) => self.status.stats = Some(stats),
                 UiReply::Database(reply) => self.database.receive(reply),
+                UiReply::Journal(reply) => self.journal.receive(reply),
                 UiReply::Diagnose(report) => {
                     // Its window may have been closed meanwhile.
                     if let Some(diagnosis) = &mut self.diagnosis {
@@ -1312,6 +1319,7 @@ impl PlexureApp {
         file_picker::show(self, ui.ctx());
         clear_dialog::show(self, ui.ctx());
         database_view::dialog(self, ui.ctx());
+        journal_view::dialogs(self, ui.ctx());
         diagnose_view::show(self, ui.ctx());
         if let Some(window) = &mut self.about
             && !about::show(window, ui.ctx())
@@ -1513,6 +1521,7 @@ impl PlexureApp {
             | Tab::Statistics
             | Tab::Jobs
             | Tab::Database
+            | Tab::Journal
             | Tab::Panel { .. }
             | Tab::Logging
             | Tab::Docs => {}

@@ -29,3 +29,18 @@ Session tests (kept across restarts, restored after a change of the code); UI te
 
 ## Docs
 Spec (new section), guide.
+
+## Done
+As planned, with these details:
+- "Add note" is the 📝 button in the bar of a result tab and "Add note…" in the menu of a
+  node which has a result (the outputs' rows).
+- A note keeps the values of the parameters upstream of its node whichever branches are
+  chosen, as "Pin values" does, by label and type, as the UI showing the result has them
+  when the window opens.
+- The notes are asked for with `UiQuery::Journal`, which also changes them, so that a
+  failed write is reported; they are not in snapshots. Another UI sees a change when its
+  Journal is shown again or with 🔄.
+- A node without a tab of its own has the made scope selected instead. A made scope is
+  therefore kept while a UI has it selected, also after its last tab is closed.
+- No example in `examples/`: a note is made in the UI, not by code. The stored layout only
+  gained a tab, and `SCHEMA_VERSION` was already raised since the last release.

@@ -226,6 +226,21 @@ pub enum Place {
     Browser,
 }
 
+/// Whether `text`, which a parameter had before, is still one it can have as
+/// far as the graph says: not if it is no longer one of the choices it has.
+pub fn value_fits(graph: &Graph, key: ParamKey, text: &str) -> bool {
+    let limits = match key {
+        ParamKey::Explicit { parameter } => graph.parameter(parameter).map(|p| &p.limits),
+        ParamKey::Implicit { .. } => None,
+    };
+    let state = ParamState {
+        text: Some(text.to_owned()),
+        error: None,
+        entered: true,
+    };
+    params::restored(graph, key, limits, state).is_some()
+}
+
 #[derive(Debug, Default)]
 pub struct Engine {
     place: Place,

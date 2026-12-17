@@ -4,7 +4,7 @@
 //! here from its name and the bookkeeping tables, never from its columns.
 
 use super::{
-    DISABLED_TABLE, JOBS_TABLE, METADATA_FORMATS, METADATA_TABLES, RECENT_TABLE, RESULT_TABLES, SCOPES_TABLE, decode,
+    DISABLED_TABLE, JOBS_TABLE, METADATA_FORMATS, METADATA_TABLES, NOTES_TABLE, RECENT_TABLE, RESULT_TABLES, SCOPES_TABLE, decode,
     folder_name, table_name,
 };
 use crate::annotations;
@@ -268,6 +268,7 @@ pub fn classify(name: &str, known: &Bookkeeping, shown: Option<&Shown>) -> Table
         JOBS_TABLE,
         SCOPES_TABLE,
         DISABLED_TABLE,
+        NOTES_TABLE,
     ];
     if name.starts_with("sqlite_") || bookkeeping.contains(&name) {
         entry.kind = TableKind::Internal;
@@ -454,6 +455,7 @@ mod tests {
             "plexure_jobs",
             "plexure_scopes",
             "plexure_disabled",
+            "plexure_notes",
             "sqlite_sequence",
         ] {
             assert_eq!(of(internal), (Internal, Current));

@@ -874,6 +874,7 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
 - The **Statistics** view lists what the runs which ended took, per node (see
   "Statistics").
 - The **Logging** view shows what Python logged (see "Logging").
+- The **Journal** view has the notes written on results (see "Journal").
 - The file browser (see "Choosing files").
 - A tab per opened data frame, image, plot or structured value (a "document"). Every
   tab but the sidebars (Control, the file browser) has a fullscreen button (⛶, shown while the pointer is over it; 🗕 ends it) in its
@@ -1229,6 +1230,33 @@ the tree is the session's, the same in every UI.
   what one changes in a scope the other sees at once. A scope which is deleted or not there
   after a reload is replaced by the main scope. The command line addresses scopes by path
   (see "Command line").
+
+### Journal
+A **note** is Markdown the user writes on a result: "📝" in the bar of a result tab, or
+"Add note…" in the menu of a node which has a result, opens a window to write it in
+(Ctrl+Enter saves). A note keeps the node's name, the time it was made and the values all
+parameters upstream of the node have at that moment, whichever branches are chosen, by
+label and type; a parameter without a value is kept as such. No picture of the result is
+kept.
+
+The **Journal** view (View, "Journal") lists the notes of the file, the newest first, with
+their values, and renders their text like the documentation. Each can be edited (its text
+only) and deleted, after a confirmation. It reads the database when it is shown and after
+a change (🔄 reads it again).
+
+Clicking the node of a note opens it with those values: Plexure makes a scope below the
+selected one which sets them, as "📌 Pin values" does, and opens a tab of the node pinned
+to it (see "Values per tab"); one made before with the same values is used again. A node
+which has no tab of its own (text only) has that scope selected instead, so that the
+parameters show the values. The scope goes when nothing of a UI uses it any more. What
+cannot be restored is said under the note: the node or a parameter which is gone, a value
+which is no longer one of the choices (left to the scope above), and a parameter which is
+new (it takes the value of the scope above). A note whose node is gone stays and cannot be
+opened.
+
+Notes are kept in the database of results (`plexure_notes`, a row per note with the script;
+made with the first note, also without `persist` nodes), so they are the same for every UI
+and stay across restarts. Writing them is not restricted to those who may change the root.
 
 ### Runs
 The Runs view is a table with per row the node, its status, the time of day the run
@@ -2284,7 +2312,8 @@ columns:
 - **Archived metadata**: what `archive` put aside, `<table>@archived@<time>` and
   `<table>@archived@draft@<time>`;
 - **Recent values** (`plexure_recent`), **Bookkeeping** (`plexure_tables`,
-  `plexure_metadata`, `plexure_metadata_format`, `plexure_jobs`, `plexure_disabled`, SQLite's own) and **Other tables**,
+  `plexure_metadata`, `plexure_metadata_format`, `plexure_jobs`, `plexure_notes`,
+  `plexure_disabled`, SQLite's own) and **Other tables**,
   which something else made; these are left alone.
 
 The panel reads the database when it is shown, after a reload and after a change (🔄 reads
@@ -2412,9 +2441,10 @@ engine's root, which sets nothing and computes nothing.
   scope uses the main one.
 - **Scopes made for tabs** ("Pin values" and "Duplicate tab", see "Values per tab") are
   scopes like any other, which the session also deletes: once no tab of any UI is pinned
-  to one any more. Each UI names itself to the session (kept with what the UI keeps) and
-  says which scopes its tabs are pinned to, and which it released because a tab was closed,
-  unpinned or moved. **Quitting a UI releases nothing**, so that its tabs find their
+  to one any more and no UI has it selected. Each UI names itself to the session (kept with what the UI keeps) and
+  says which scopes it uses (those its tabs are pinned to, and the one it has selected),
+  and which it released because a tab was closed, unpinned or moved, or another scope
+  selected. **Quitting a UI releases nothing**, so that its tabs find their
   scopes again. Such a scope stays if it was **renamed** (it is the user's from then on),
   has **scopes below** it, is used by a **job**, or a UI which is there shows something of
   it in a tab of its own. When one goes, the made scope above it goes too if nothing keeps

@@ -9629,3 +9629,141 @@ fn a_node_with_an_input_not_connected_says_so() {
     harness.get_by_label("not connected");
     harness.get_by_label("upstream not connected: lib.open");
 }
+
+/// Writes `text` into the window of a note and saves it.
+fn save_note(harness: &mut Harness<'static, PlexureApp>, text: &str) {
+    harness.get_by_label("Text of the note").type_text(text);
+    steps(harness);
+    harness.get_by_label("Save").click();
+    steps(harness);
+    steps(harness);
+}
+
+#[test]
+fn a_note_keeps_the_values_of_its_result_and_opens_the_node_with_them() {
+    let (mock, mut harness) = tab_values_graph();
+    harness.state_mut().zone = plexure_core::TimeZone::UTC;
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    harness.get_by_label("add note on curves").click();
+    steps(&mut harness);
+    harness.get_by_label("Add note");
+    save_note(&mut harness, "a **good** one");
+    assert!(harness.query_by_label("Save").is_none());
+    let note = mock.0.borrow().notes[0].clone();
+    assert_eq!(note.node, "curves");
+    assert_eq!(note.text, "a **good** one");
+    let frequency = ("frequency".to_owned(), "int".to_owned());
+    assert_eq!(note.values, [(frequency, Some("1".to_owned()))]);
+
+    // Other values meanwhile, and the tab closed.
+    type_into(&mut harness, "frequency", "2");
+    let run = mock.run_of(0);
+    finish_table(&mock, run, ROWS);
+    steps(&mut harness);
+    let tab = Tab::Table(Target::result("curves"));
+    harness.state_mut().close(&tab);
+    steps(&mut harness);
+
+    toggle_view(&mut harness, "Journal");
+    steps(&mut harness);
+    harness.get_by_label("open note of curves of 1970-01-01 01:00").click();
+    for _ in 0..3 {
+        steps(&mut harness);
+    }
+    assert_eq!(all_scopes(&harness), ["Default", "pinned 1"]);
+    assert_eq!(
+        scope_values(&harness, "pinned 1"),
+        [(FREQUENCY, Some("1".into()))]
+    );
+    assert_eq!(scope_of_tab(&harness, &tab), "pinned 1");
+    assert!(has_tab(&harness, "📋 curves · pinned 1"));
+
+    // Again: the same tab and scope.
+    click_tab(&mut harness, "📝 Journal");
+    harness
+        .get_by_label("open note of curves of 1970-01-01 01:00")
+        .click();
+    for _ in 0..3 {
+        steps(&mut harness);
+    }
+    assert_eq!(all_scopes(&harness), ["Default", "pinned 1"]);
+    assert_eq!(calls_starting(&mock, "make scope").len(), 1);
+
+    // The scope goes with its tab.
+    harness.state_mut().close(&tab);
+    steps(&mut harness);
+    assert_eq!(all_scopes(&harness), ["Default"]);
+
+    click_tab(&mut harness, "📝 Journal");
+    harness
+        .get_by_label("Edit note of curves of 1970-01-01 01:00")
+        .click();
+    steps(&mut harness);
+    save_note(&mut harness, ", indeed");
+    assert_eq!(mock.0.borrow().notes[0].text, "a **good** one, indeed");
+
+    harness
+        .get_by_label("Delete note of curves of 1970-01-01 01:00")
+        .click();
+    steps(&mut harness);
+    harness.get_by_label("Delete").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    assert!(mock.0.borrow().notes.is_empty());
+    harness.get_by_label_contains("No notes yet");
+}
+
+#[test]
+fn a_note_says_what_it_cannot_restore_and_selects_a_scope_for_a_node_without_a_tab() {
+    let mut g = GraphBuilder::new();
+    let frequency = g.add_parameter("int", Some("frequency".into()));
+    let binding = Binding::Parameter {
+        parameter: frequency,
+    };
+    g.add_node("total", None, vec![input("f", "int", binding)], "int")
+        .unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    harness.state_mut().zone = plexure_core::TimeZone::UTC;
+    let frequency = ("frequency".to_owned(), "int".to_owned());
+    let lost = ("phase".to_owned(), "int".to_owned());
+    mock.0.borrow_mut().notes = ["total", "gone"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, node)| plexure_core::journal::Note {
+            id: i as u64 + 1,
+            node: node.into(),
+            created_ms: 3_600_000,
+            text: "old".into(),
+            values: vec![
+                (frequency.clone(), Some("7".into())),
+                (lost.clone(), Some("2".into())),
+            ],
+        })
+        .collect();
+    toggle_view(&mut harness, "Journal");
+    steps(&mut harness);
+    harness.get_by_label_contains("Cannot restore: `phase` is not a parameter");
+    harness.get_by_label_contains("the node `gone` is not there any more");
+    let open = harness.get_by_label("open note of gone of 1970-01-01 01:00");
+    assert!(open.accesskit_node().is_disabled());
+
+    harness
+        .get_by_label("open note of total of 1970-01-01 01:00")
+        .click();
+    for _ in 0..3 {
+        steps(&mut harness);
+    }
+    let selected = harness.state().selected_scope().map(|s| s.name.clone());
+    assert_eq!(selected.as_deref(), Some("pinned 1"));
+    assert_eq!(
+        scope_values(&harness, "pinned 1"),
+        [(FREQUENCY, Some("7".into()))]
+    );
+    // It goes once another scope is selected.
+    let main = harness.state().main_scope().unwrap().id;
+    harness.state_mut().select_scope(main);
+    steps(&mut harness);
+    steps(&mut harness);
+    assert_eq!(all_scopes(&harness), ["Default"]);
+}

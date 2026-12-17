@@ -18,6 +18,7 @@ use plexure_core::driver::{self, Asked, Driver, Handled};
 use plexure_core::job::{
     Axis, CONFIRM_ABOVE, CodeJob, ExportTask, Held, Rendered, Written, parse_template,
 };
+use plexure_core::journal::{JournalQuery, JournalReply};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     Confirmation, ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, ContextSnapshot,
@@ -2161,6 +2162,19 @@ impl Session {
         }
     }
 
+    /// The notes of the file shown, kept in its database of results, after the
+    /// change `query` has if it has one.
+    pub fn journal(&self, query: JournalQuery) -> JournalReply {
+        let location = self.lock().shown.location();
+        let changed = query.change.map(|change| {
+            let location = location.as_ref().map_err(String::clone)?;
+            let now = jiff::Timestamp::now().as_millisecond();
+            results_db::change_notes(location, change, now)
+        });
+        let notes = location.and_then(|l| results_db::load_notes(&l));
+        JournalReply { notes, changed }
+    }
+
     /// Removes a value from the recent ones of a parameter.
     pub fn forget_recent(&self, key: ParamKey, value: &str) {
         let mut state = self.lock();
@@ -2912,6 +2926,7 @@ impl Session {
             UiQuery::Doc(q) => reply(UiReply::Doc(self.file_doc(q))),
             UiQuery::Paths(q) => reply(UiReply::Paths(self.browse(q, confined))),
             UiQuery::Database(q) => reply(UiReply::Database(self.database(q, confined))),
+            UiQuery::Journal(q) => reply(UiReply::Journal(self.journal(q))),
             UiQuery::Diagnose => reply(UiReply::Diagnose(self.diagnose())),
         }
     }

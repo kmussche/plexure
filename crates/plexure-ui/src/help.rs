@@ -13,7 +13,7 @@ pub(crate) struct Window {
     text: String,
 }
 
-fn markdown(ui: &mut Ui, cache: &mut CommonMarkCache, text: &str) {
+pub(crate) fn markdown(ui: &mut Ui, cache: &mut CommonMarkCache, text: &str) {
     CommonMarkViewer::new().show(ui, cache, text);
 }
 

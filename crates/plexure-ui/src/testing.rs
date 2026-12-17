@@ -237,6 +237,11 @@ pub struct MockState {
     pub inventory: plexure_core::database::Inventory,
     pub database_queries: Vec<plexure_core::database::DatabaseQuery>,
     pub database_answers: Vec<plexure_core::database::DatabaseReply>,
+    /// The notes of the journal, the newest first, and the answers not yet
+    /// taken. A new note gets the next id and, as the time, `id` hours.
+    pub notes: Vec<plexure_core::journal::Note>,
+    pub last_note: u64,
+    pub journal_answers: Vec<plexure_core::journal::JournalReply>,
 }
 
 /// Answers what a plugin is asked, with what the state is.
@@ -709,6 +714,34 @@ impl Mock {
         });
     }
 
+    /// Keeps the notes of the journal as a session does.
+    fn answer_journal(&mut self, query: plexure_core::journal::JournalQuery) {
+        use plexure_core::journal::{JournalChange, JournalReply, Note};
+        let mut state = self.0.borrow_mut();
+        let changed = query.change.map(|change| {
+            match change {
+                JournalChange::Add(note) => {
+                    state.last_note += 1;
+                    let id = state.last_note;
+                    let note = Note {
+                        id,
+                        created_ms: id as i64 * 3_600_000,
+                        ..note
+                    };
+                    state.notes.insert(0, note);
+                }
+                JournalChange::Edit { id, text } => {
+                    let note = state.notes.iter_mut().find(|n| n.id == id);
+                    note.ok_or("the note is not there any more")?.text = text;
+                }
+                JournalChange::Delete { id } => state.notes.retain(|n| n.id != id),
+            }
+            Ok(())
+        });
+        let notes = Ok(state.notes.clone());
+        state.journal_answers.push(JournalReply { notes, changed });
+    }
+
     /// Answers right away from the handler of the state.
     fn answer_plugin(&mut self, query: plexure_core::PluginQuery) {
         let mut state = self.0.borrow_mut();
@@ -1050,6 +1083,7 @@ impl Backend for Mock {
             UiQuery::Doc(query) => self.answer_file_doc(query),
             UiQuery::Paths(query) => self.browse_paths(query),
             UiQuery::Database(query) => self.answer_database(query),
+            UiQuery::Journal(query) => self.answer_journal(query),
             UiQuery::Diagnose => self.0.borrow_mut().diagnoses_asked += 1,
         }
     }
@@ -1090,6 +1124,11 @@ impl Backend for Mock {
             std::mem::take(&mut state.database_answers)
                 .into_iter()
                 .map(UiReply::Database),
+        );
+        replies.extend(
+            std::mem::take(&mut state.journal_answers)
+                .into_iter()
+                .map(UiReply::Journal),
         );
         if std::mem::take(&mut state.stats_due) {
             replies.push(UiReply::Stats(state.stats.clone()));

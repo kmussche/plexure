@@ -132,7 +132,8 @@ to the others (the same plot for two `method`s, say):
 - "Duplicate tab" (🗐 in that bar, or right-click the tab) opens another tab of the same
   node, pinned to such a scope of its own: one node, several tabs.
 - A scope made so goes when its last tab is closed, unpinned or moved elsewhere, unless you
-  renamed it, made scopes below it or a job uses it. Quitting keeps it.
+  renamed it, made scopes below it or a job uses it; while you have it selected it stays.
+  Quitting keeps it.
 - Right-click a tab to give it a title ("Title", then Enter; "Reset title" brings back the
   node's name) or to pin it to another scope ("Pin to scope…", "Move to scope…"). With
   several scopes a pinned tab's title says which one (`curves · tuning`) and it is tinted
@@ -149,6 +150,16 @@ to the others (the same plot for two `method`s, say):
   for all: for the native UI in `$XDG_STATE_HOME/plexure/` (`~/.local/state/plexure/`),
   for the web UI in the browser, per address. Results are computed again, but for those in
   the database (and its files).
+
+### Journal
+
+Write down what you see: "📝" in the bar of a result tab, or "Add note…" in the menu of a
+node, makes a note in Markdown with the values the result was computed with (no picture).
+View, "Journal" lists the notes of the file, the newest first; edit or delete them there.
+Click the node of a note to open it with its values again: Plexure makes a scope which sets
+them and pins a tab to it (the scope goes when the tab does). Where the node or a parameter
+is gone, the note says what it cannot restore. Notes are kept in the database of results of
+the script, beside the results (also without `persist` nodes).
 
 ## Nodes and parameters
 

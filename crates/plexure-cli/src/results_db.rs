@@ -9,8 +9,9 @@ use plexure_core::annotations;
 use plexure_core::database::{
     self, ARCHIVED, Bookkeeping, Cell, FORMAT as FORMAT_COLUMN, Inventory, METADATA_FORMATS,
     METADATA_TABLES, Mismatched, JOBS_TABLE as JOBS, RECENT_TABLE as RECENT, RESULT, RESULT_TABLES as TABLES,
-    DISABLED_TABLE as DISABLED, ResultType, SCOPES_TABLE as SCOPES, Shown, Stored, Table, TableAction, TableEntry, TableKind,
+    DISABLED_TABLE as DISABLED, ResultType, SCOPES_TABLE as SCOPES, NOTES_TABLE as NOTES, Shown, Stored, Table, TableAction, TableEntry, TableKind,
 };
+use plexure_core::journal::{JournalChange, Note};
 use plexure_core::{Database, Graph, Job, MetadataId, RecentValues, Results, SavedScopes};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, ToSql, TransactionBehavior, params_from_iter};
@@ -1966,6 +1967,131 @@ pub fn save_scopes(location: &Location, scopes: &SavedScopes) -> Result<(), Stri
         )
         .map(|_| ())
         .map_err(sql)
+}
+
+// The notes written on the results of a script (`NOTES`) are kept in the same
+// database, as JSON by id. The table is made when the first one is written;
+// like `JOBS` it needs no format.
+
+fn notes_connection(location: &Location, create: bool) -> Result<Option<Connection>, String> {
+    if !create && !location.path.exists() {
+        return Ok(None);
+    }
+    let sql = |e: rusqlite::Error| e.to_string();
+    let results = SqliteResults::open(&location.path)?;
+    if create {
+        results
+            .connection
+            .execute_batch(&format!(
+                "CREATE TABLE IF NOT EXISTS {NOTES} (id INTEGER PRIMARY KEY AUTOINCREMENT, \
+                 script TEXT NOT NULL, note TEXT NOT NULL)"
+            ))
+            .map_err(sql)?;
+    } else {
+        let exists: Option<String> = results
+            .connection
+            .query_row(
+                "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+                [NOTES],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        if exists.is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(results.connection))
+}
+
+/// The notes of the script of `location`, the newest first. Those which do not
+/// read are left out, with a message on stderr. Nothing is made by looking.
+pub fn load_notes(location: &Location) -> Result<Vec<Note>, String> {
+    let sql = |e: rusqlite::Error| e.to_string();
+    let Some(connection) = notes_connection(location, false)? else {
+        return Ok(Vec::new());
+    };
+    let mut statement = connection
+        .prepare(&format!("SELECT id, note FROM {NOTES} WHERE script = ?1"))
+        .map_err(sql)?;
+    let rows = statement
+        .query_map([location.script.as_str()], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(sql)?;
+    let mut notes = Vec::new();
+    for row in rows {
+        let (id, text) = row.map_err(sql)?;
+        match serde_json::from_str::<Note>(&text) {
+            Ok(note) => notes.push(Note {
+                id: id as u64,
+                ..note
+            }),
+            Err(e) => eprintln!("warning: a note cannot be read: {e}"),
+        }
+    }
+    notes.sort_by_key(|n| std::cmp::Reverse((n.created_ms, n.id)));
+    Ok(notes)
+}
+
+/// Does `change` to the notes of the script of `location`. A new note is made
+/// at `now_ms`.
+pub fn change_notes(location: &Location, change: JournalChange, now_ms: i64) -> Result<(), String> {
+    let sql = |e: rusqlite::Error| e.to_string();
+    let json = |note: &Note| serde_json::to_string(note).map_err(|e| e.to_string());
+    let create = matches!(change, JournalChange::Add(_));
+    let gone = || "the note is not there any more".to_owned();
+    let Some(mut connection) = notes_connection(location, create)? else {
+        return Err(gone());
+    };
+    let script = location.script.as_str();
+    match change {
+        JournalChange::Add(note) => {
+            let note = Note {
+                id: 0,
+                created_ms: now_ms,
+                ..note
+            };
+            connection
+                .execute(
+                    &format!("INSERT INTO {NOTES} (script, note) VALUES (?1, ?2)"),
+                    rusqlite::params![script, json(&note)?],
+                )
+                .map_err(sql)?;
+        }
+        JournalChange::Edit { id, text } => {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(sql)?;
+            let old: Option<String> = transaction
+                .query_row(
+                    &format!("SELECT note FROM {NOTES} WHERE script = ?1 AND id = ?2"),
+                    rusqlite::params![script, id as i64],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(sql)?;
+            let mut note: Note =
+                serde_json::from_str(&old.ok_or_else(gone)?).map_err(|e| e.to_string())?;
+            note.text = text;
+            transaction
+                .execute(
+                    &format!("UPDATE {NOTES} SET note = ?3 WHERE script = ?1 AND id = ?2"),
+                    rusqlite::params![script, id as i64, json(&note)?],
+                )
+                .map_err(sql)?;
+            transaction.commit().map_err(sql)?;
+        }
+        JournalChange::Delete { id } => {
+            connection
+                .execute(
+                    &format!("DELETE FROM {NOTES} WHERE script = ?1 AND id = ?2"),
+                    rusqlite::params![script, id as i64],
+                )
+                .map_err(sql)?;
+        }
+    }
+    Ok(())
 }
 
 /// The names of the nodes switched off of the script of `location`, one row

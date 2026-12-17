@@ -22,6 +22,7 @@ pub mod history;
 pub mod image;
 pub mod interact;
 pub mod job;
+pub mod journal;
 pub mod lanes;
 pub mod logs;
 pub mod mirror;

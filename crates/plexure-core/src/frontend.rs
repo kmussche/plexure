@@ -14,6 +14,7 @@ use crate::image::{ImageData, ImageQuery};
 use crate::interact::{FrameData, InteractQuery};
 use crate::plugin::{PluginAllData, PluginAllQuery, PluginData, PluginQuery, PluginReply};
 use crate::saved::Restore;
+use crate::journal::{JournalQuery, JournalReply};
 use crate::scopes::ScopeId;
 use crate::search::{Search, SearchQuery};
 use crate::select::{RowQuery, TableRef};
@@ -400,6 +401,9 @@ pub enum UiQuery {
     /// archiving or migrating a table if asked to; that only where the root may
     /// be changed. Slow.
     Database(DatabaseQuery),
+    /// The notes of the file shown (see [`crate::journal`]), after a change
+    /// of them if it has one.
+    Journal(JournalQuery),
     /// What the engine, the messages to the workers and the threads of the
     /// workers are doing, as text: for when something does not finish. It
     /// waits a while for workers which do not answer.
@@ -421,6 +425,7 @@ pub enum UiReply {
     Doc(FileDoc),
     Paths(PathListing),
     Database(DatabaseReply),
+    Journal(JournalReply),
     Diagnose(String),
 }
 
@@ -477,6 +482,10 @@ impl UiQuery {
                 query,
             }),
             Self::Diagnose => UiReply::Diagnose(error),
+            Self::Journal(query) => UiReply::Journal(JournalReply {
+                changed: query.change.map(|_| Err(error.clone())),
+                notes: Err(error),
+            }),
             Self::Database(query) => UiReply::Database(DatabaseReply {
                 outcome: query.change.is_some().then(|| Err(error.clone())),
                 inventory: Err(error),
@@ -490,7 +499,10 @@ impl UiQuery {
     pub fn slow(&self) -> bool {
         matches!(
             self,
-            Self::Search(_) | Self::Doc(_) | Self::Paths(_) | Self::Database(_) | Self::Diagnose
+            Self::Search(_) | Self::Doc(_) | Self::Paths(_)
+                | Self::Database(_)
+                | Self::Journal(_)
+                | Self::Diagnose
         )
     }
 
@@ -524,6 +536,7 @@ impl UiQuery {
             Self::Doc(_) => UiReply::Doc(from_json(text)?),
             Self::Paths(_) => UiReply::Paths(from_json(text)?),
             Self::Database(_) => UiReply::Database(from_json(text)?),
+            Self::Journal(_) => UiReply::Journal(from_json(text)?),
             Self::Diagnose => UiReply::Diagnose(from_json(text)?),
             Self::Image(_) | Self::Frame(_) | Self::Plugin(_) => {
                 return Err("the answer should be binary".into());
@@ -567,6 +580,7 @@ impl UiReply {
             Self::Doc(doc) => json(&doc),
             Self::Paths(paths) => json(&paths),
             Self::Database(database) => json(&database),
+            Self::Journal(journal) => json(&journal),
             Self::Diagnose(report) => json(&report),
         }
     }
@@ -655,6 +669,10 @@ mod tests {
                 hidden: false,
             }),
             UiQuery::Database(DatabaseQuery::default()),
+            UiQuery::Journal(JournalQuery::default()),
+            UiQuery::Journal(JournalQuery {
+                change: Some(crate::journal::JournalChange::Delete { id: 1 }),
+            }),
             UiQuery::Database(DatabaseQuery {
                 change: Some(crate::database::TableChange {
                     action: crate::database::TableAction::Drop,
@@ -1007,6 +1025,10 @@ mod tests {
             UiQuery::Stats => UiReply::Stats(Stats {
                 app: Some(5),
                 ..Stats::default()
+            }),
+            UiQuery::Journal(_) => UiReply::Journal(JournalReply {
+                notes: Ok(Vec::new()),
+                changed: None,
             }),
             UiQuery::Database(query) => UiReply::Database(DatabaseReply {
                 query,

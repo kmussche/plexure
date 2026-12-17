@@ -480,10 +480,7 @@ pub(super) fn entries<'a>(
 
 /// What makes a parameter "the same" across reloads.
 pub(super) fn identity(graph: &Graph, key: ParamKey) -> (String, String) {
-    (
-        graph.parameter_label(key),
-        graph.parameter_type(key).to_owned(),
-    )
+    graph.parameter_identity(key)
 }
 
 /// The state a parameter had, and what it was like.

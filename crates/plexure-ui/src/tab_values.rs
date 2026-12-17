@@ -21,13 +21,15 @@
 
 use crate::dock::Tab;
 use crate::scopes::{ScopeId, address};
+use crate::highlight::Selection;
 use crate::value_view::{Target, split_key};
 use crate::{PlexureApp, Request, icons};
 use egui::{Context, Ui};
 use plexure_core::{
     ContextId, Graph, NodeAnnotations, NodeId, NodeState, Param, ParamKey, ROOT_CONTEXT,
-    RunContext, ScopeSnapshot, Selected, Snapshot, UiAction,
+    RunContext, ScopeSnapshot, Selected, Snapshot, UiAction, ViewKind,
 };
+use plexure_core::journal::{Note, upstream_parameters};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -80,6 +82,19 @@ impl Fixed {
     }
 }
 
+/// What is done with a scope asked for once it is there.
+#[derive(Clone, Copy, Debug)]
+enum Then {
+    /// Pins the tab to it.
+    Pin,
+    /// Opens a copy of the tab pinned to it; whether it is of a figure.
+    Copy(bool),
+    /// Opens the tab of a note's node pinned to it; whether it is of a figure.
+    Open(bool),
+    /// Selects it, as the node of a note has no tab.
+    Select,
+}
+
 /// A scope asked for with [`UiAction::MakeScope`], for a tab to be pinned to
 /// it.
 #[derive(Debug)]
@@ -87,8 +102,7 @@ pub(crate) struct Making {
     request: String,
     /// The tab to pin, or to open a copy of.
     tab: Tab,
-    /// Of a copy to open, whether it is of a figure; `None` pins `tab`.
-    copy: Option<bool>,
+    then: Then,
     until: f64,
 }
 
@@ -713,9 +727,13 @@ impl PlexureApp {
         let tables = self.tables.values().map(|v| (v.open, v.fixed.scope));
         let images = self.images.values().map(|v| (v.open, v.fixed.scope));
         let trees = self.trees.values().map(|v| (v.open, v.fixed.scope));
-        let used: BTreeSet<ScopeId> = (tables.chain(images).chain(trees))
+        let mut used: BTreeSet<ScopeId> = (tables.chain(images).chain(trees))
             .filter_map(|(open, scope)| scope.filter(|_| open))
             .collect();
+        // One Plexure made stays while it is selected, also without a tab: the
+        // parameters show its values.
+        let selected = self.selected_scope().filter(|s| s.made.is_some());
+        used.extend(selected.map(|s| s.id));
         let file = &self.snapshot.graph_file;
         let version = self.snapshot.graph_version;
         // Those of another file are no business of this session.
@@ -772,7 +790,7 @@ impl PlexureApp {
             Some(found) => &found.params,
             None => &scope.params,
         };
-        let values = (parameters(graph, id).into_iter())
+        let values = (upstream_parameters(graph, id).into_iter())
             .filter_map(|key| {
                 let param = params.iter().find(|p| p.key == key)?;
                 let usable = param.state.error.is_none() && !param.unused;
@@ -781,6 +799,19 @@ impl PlexureApp {
             })
             .collect();
         let parent = scope.id;
+        let then = copy.map_or(Then::Pin, Then::Copy);
+        self.ask_for_scope(ctx, parent, values, tab.clone(), then);
+    }
+
+    /// Asks the session for a scope below `parent` which sets `values`.
+    fn ask_for_scope(
+        &mut self,
+        ctx: &Context,
+        parent: ScopeId,
+        values: Vec<(ParamKey, Option<String>)>,
+        tab: Tab,
+        then: Then,
+    ) {
         if self.offline {
             return;
         }
@@ -798,12 +829,119 @@ impl PlexureApp {
         backend.send(ctx, action);
         self.contexts.making.push(Making {
             request,
-            tab: tab.clone(),
-            copy,
+            tab,
+            then,
             until: ctx.input(|i| i.time) + AWAIT_SECONDS,
         });
         ctx.request_repaint();
     }
+
+    /// Opens the node of a note with the values it was written with: its tab,
+    /// pinned to a scope Plexure makes for them, or one there is already; the
+    /// scope selected instead where the node has no tab. What of the values
+    /// cannot be had any more is left out.
+    pub(crate) fn open_note(&mut self, ctx: &Context, note: &Note) {
+        let graph = &self.snapshot.graph;
+        let restored = note.restore(graph);
+        let Some(node) = restored.node.and_then(|id| graph.node(id)) else {
+            return;
+        };
+        let (id, name, view) = (node.id, node.name.clone(), node.view);
+        // Without an annotation saying so, by the result there is now.
+        let view = view.or_else(|| match self.state_in(id, self.panel_context()) {
+            Some(NodeState::Done { output, .. }) if output.table.is_some() => Some(ViewKind::Table),
+            Some(NodeState::Done { output, .. }) if output.image.is_some() => Some(ViewKind::Image),
+            Some(NodeState::Done { output, .. }) if output.tree => Some(ViewKind::Value),
+            _ => None,
+        });
+        let (tab, figure) = match view {
+            Some(ViewKind::Table) => (Some(Tab::Table(Target::result(&name))), false),
+            Some(view @ (ViewKind::Image | ViewKind::Plot)) => {
+                let tab = Tab::Image(Target::result(&name));
+                (Some(tab), view == ViewKind::Plot)
+            }
+            Some(ViewKind::Value) => (Some(Tab::Value((name, 0))), false),
+            Some(ViewKind::Plugin(_)) | None => (None, false),
+        };
+        self.selection.only(Selection::Node(id));
+        let values: BTreeMap<ParamKey, String> = restored
+            .values
+            .iter()
+            .filter_map(|(key, text)| Some((*key, text.clone()?)))
+            .collect();
+        // Without values there is no scope to make.
+        if values.is_empty() {
+            if let Some(tab) = tab {
+                let tab = self.following_tab(tab);
+                self.open_tab(tab, figure, None);
+            }
+            return;
+        }
+        let made = self.snapshot.scopes.iter().find(|s| {
+            let set = s.values.iter();
+            let set: BTreeMap<ParamKey, String> = set
+                .filter_map(|(key, text)| Some((*key, text.clone()?)))
+                .collect();
+            s.made.is_some() && set == values
+        });
+        if let Some(scope) = made.map(|s| s.id) {
+            match tab {
+                Some(tab) => self.open_pinned(&tab, figure, scope),
+                None => self.select_scope(scope),
+            }
+            return;
+        }
+        // Beside one Plexure made, not below it.
+        let mut parent = self.selected_scope();
+        while let Some(scope) = parent.filter(|s| s.made.is_some()) {
+            parent = scope.parent.and_then(|p| self.scope(p));
+        }
+        let Some(parent) = parent.map(|s| s.id) else {
+            return;
+        };
+        let then = match tab {
+            Some(_) => Then::Open(figure),
+            None => Then::Select,
+        };
+        let tab = tab.unwrap_or(Tab::Journal);
+        self.ask_for_scope(ctx, parent, restored.values, tab, then);
+    }
+
+    /// Shows the tab of what `tab` shows which is pinned to `scope`, opening
+    /// one if there is none.
+    fn open_pinned(&mut self, tab: &Tab, figure: bool, scope: ScopeId) {
+        let views = self.views_of(tab);
+        let open = |i: u32| views.iter().any(|v| v.1 && v.0 == i);
+        let found = views.iter().find(|v| v.1 && v.2 == Some(scope));
+        match found {
+            Some(&(i, ..)) => self.focusing = Some(with_instance(tab, i)),
+            None => {
+                let free = (0..).find(|&i| !open(i)).expect("a free instance");
+                self.open_tab(with_instance(tab, free), figure, Some(Fixed::at(Some(scope))));
+            }
+        }
+    }
+
+    /// Opens a tab, or shows it if it is open: unlike a button's request, which
+    /// closes the one in front.
+    fn open_tab(&mut self, tab: Tab, figure: bool, fixed: Option<Fixed>) {
+        let open = match &tab {
+            Tab::Table(target) => self.tables.get(target).is_some_and(|v| v.open),
+            Tab::Image(target) => self.images.get(target).is_some_and(|v| v.open),
+            Tab::Value(key) => self.trees.get(key).is_some_and(|v| v.open),
+            _ => false,
+        };
+        if open {
+            self.focusing = Some(tab);
+        } else {
+            self.requests.push(Request {
+                fixed,
+                ..Request::new(tab, figure)
+            });
+        }
+    }
+
+
 
     /// Pins tabs to the scopes made for them as soon as they are there.
     pub(crate) fn pin_to_made_scopes(&mut self, now: f64) {
@@ -815,9 +953,11 @@ impl PlexureApp {
             let Some(scope) = found else {
                 return now <= making.until;
             };
-            match making.copy {
-                Some(figure) => self.open_copy(&making.tab, figure, scope),
-                None => {
+            match making.then {
+                Then::Copy(figure) => self.open_copy(&making.tab, figure, scope),
+                Then::Open(figure) => self.open_pinned(&making.tab, figure, scope),
+                Then::Select => self.select_scope(scope),
+                Then::Pin => {
                     let open = self.views_of(&making.tab).into_iter();
                     let open = open.filter(|v| v.1).any(|v| v.0 == instance(&making.tab));
                     match self.fixed_mut(&making.tab).filter(|_| open) {
@@ -876,13 +1016,6 @@ fn with_instance(tab: &Tab, instance: u32) -> Tab {
     }
 }
 
-/// The parameters a scope made for a tab of node `id` sets: those its result
-/// may depend on, whichever branches are chosen.
-fn parameters(graph: &Graph, id: NodeId) -> Vec<ParamKey> {
-    let wide = graph.all_branches();
-    wide.parameter_set(id).iter().copied().collect()
-}
-
 /// The bar at the top of a result tab: the button which pins it to a scope, the
 /// one which pins it to values of its own, and what acts on the node.
 pub(crate) fn bar(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
@@ -898,7 +1031,7 @@ pub(crate) fn bar(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
     let Some(fixed) = app.fixed(tab) else {
         return;
     };
-    let parameterized = id.is_some_and(|id| !parameters(graph, id).is_empty());
+    let parameterized = id.is_some_and(|id| !upstream_parameters(graph, id).is_empty());
     let context = fixed.context();
     let acting = app.acting_context(fixed);
     let pinned = fixed.pinned();
@@ -913,9 +1046,11 @@ pub(crate) fn bar(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
     let mut duplicate = false;
     // Without parameters and other scopes there is nothing to pin it to.
     let pinnable = pinned || parameterized || app.several_scopes();
-    if !pinnable && (id.is_none() || context.is_none()) {
+    if id.is_none() && !pinnable {
         return;
     }
+    let connected = app.connected();
+    let mut note = false;
     ui.horizontal_wrapped(|ui| {
         if pinnable {
             let button = ui.add(egui::Button::new(format!("{} Pin", icons::PIN)).selected(pinned));
@@ -959,11 +1094,25 @@ pub(crate) fn bar(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
                         same values, to change them";
             duplicate = copy.on_hover_text(hint).clicked();
         }
+        if id.is_some() {
+            let button = ui.add_enabled(connected, egui::Button::new(icons::NOTE).small());
+            button.widget_info(|| {
+                let what = format!("add note on {name}");
+                egui::WidgetInfo::labeled(egui::Role::Button, connected, what)
+            });
+            let hint = "Add note: write a note on this result into the journal, with the \
+                        values it shows";
+            note = button.on_hover_text(hint).clicked();
+        }
         if let (Some(id), Some(context)) = (id, context) {
             let acting = acting.unwrap_or(ROOT_CONTEXT);
             actions(app, ui, id, context, acting, &name);
         }
     });
+    if note && let Some(id) = id {
+        app.add_note(id, context);
+        ui.ctx().request_repaint();
+    }
     if own {
         app.make_scope(ui.ctx(), tab, None);
     }

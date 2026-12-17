@@ -25,6 +25,11 @@ pub fn time_of_day(ms: i64, zone: &TimeZone) -> String {
     write(ms, zone, "%H:%M:%S")
 }
 
+/// `2024-03-01 13:05`; empty for an instant which is not known (`0`).
+pub fn date_time(ms: i64, zone: &TimeZone) -> String {
+    write(ms, zone, "%Y-%m-%d %H:%M")
+}
+
 /// `13:05:09.250`, as log records have it.
 pub fn time_of_day_millis(ms: i64, zone: &TimeZone) -> String {
     write(ms, zone, "%H:%M:%S%.3f")
