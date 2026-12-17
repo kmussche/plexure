@@ -929,6 +929,8 @@ mod tests {
 
     fn loaded() -> Event {
         Event::Loaded {
+            preload: Vec::new(),
+            imports: Vec::new(),
             graph: graph().to_builder(),
             browser: None,
             sources: Vec::new(),
@@ -1372,6 +1374,8 @@ mod tests {
         let first = server.compute("1");
         follower.follow(server.snapshot(), 0.0);
         let loaded = Event::Loaded {
+            preload: Vec::new(),
+            imports: Vec::new(),
             graph: graph.to_builder(),
             browser: None,
             sources: Vec::new(),

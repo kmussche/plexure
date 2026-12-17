@@ -182,6 +182,10 @@ pub enum Command {
         /// front in a UI first.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=64))]
         max_runs: Option<u32>,
+        /// Keep no spare worker which has the libraries imported ahead of a reload,
+        /// for a file which sets something up before importing them.
+        #[arg(long)]
+        no_spare: bool,
         /// Stop the session after this many minutes without commands or runs
         /// (0: never).
         #[arg(long, value_name = "MINUTES", default_value_t = 240.0)]
@@ -508,6 +512,8 @@ pub enum Command {
         data_storage: Option<PathBuf>,
         #[arg(long)]
         max_runs: Option<u32>,
+        #[arg(long)]
+        no_spare: bool,
         #[arg(long, default_value_t = 0.0)]
         idle_timeout: f64,
     },
@@ -533,6 +539,10 @@ pub enum Command {
         /// front in a UI first.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=64))]
         max_runs: Option<u32>,
+        /// Keep no spare worker which has the libraries imported ahead of a reload,
+        /// for a file which sets something up before importing them.
+        #[arg(long)]
+        no_spare: bool,
     },
     /// Serve the web UI.
     Web {
@@ -569,10 +579,14 @@ pub enum Command {
         /// front in a UI first.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=64))]
         max_runs: Option<u32>,
+        /// Keep no spare worker which has the libraries imported ahead of a reload,
+        /// for a file which sets something up before importing them.
+        #[arg(long)]
+        no_spare: bool,
         /// Have a session which is there (of the commands, or of the native UI)
         /// serve the web UI too, and print where: that of `SCRIPT`, else of
         /// `--session`, else the only one of a file below the current directory.
-        #[arg(long, conflicts_with_all = ["root", "allow_root_change", "database", "data_storage", "max_runs"])]
+        #[arg(long, conflicts_with_all = ["root", "allow_root_change", "database", "data_storage", "max_runs", "no_spare"])]
         attach: bool,
         /// With `--attach`: the session with this id.
         #[arg(

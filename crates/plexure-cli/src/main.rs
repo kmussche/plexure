@@ -61,12 +61,14 @@ async fn main() -> ExitCode {
             database,
             data_storage,
             max_runs,
+            no_spare,
             idle_timeout,
         } => {
             let source = Source::new(Some(script))
                 .with_database(database)
                 .with_data_storage(data_storage)
-                .with_max_runs(max_runs.map(|n| n as usize));
+                .with_max_runs(max_runs.map(|n| n as usize))
+                .without_spare(no_spare);
             let idle = (idle_timeout > 0.0)
                 .then(|| Duration::try_from_secs_f64(idle_timeout * 60.0).ok())
                 .flatten();
@@ -116,12 +118,14 @@ async fn main() -> ExitCode {
             database,
             data_storage,
             max_runs,
+            no_spare,
         } => {
             let source = Source::new(script)
                 .with_root(root)
                 .with_database(database)
                 .with_data_storage(data_storage)
-                .with_max_runs(max_runs.map(|n| n as usize));
+                .with_max_runs(max_runs.map(|n| n as usize))
+                .without_spare(no_spare);
             match source.check() {
                 Ok(()) => ui::run(source).map_err(|e| e.to_string()),
                 Err(e) => Err(e),
@@ -136,6 +140,7 @@ async fn main() -> ExitCode {
             database,
             data_storage,
             max_runs,
+            no_spare,
             attach: _,
             session: _,
         } => {
@@ -143,7 +148,8 @@ async fn main() -> ExitCode {
                 .with_root(root)
                 .with_database(database)
                 .with_data_storage(data_storage)
-                .with_max_runs(max_runs.map(|n| n as usize));
+                .with_max_runs(max_runs.map(|n| n as usize))
+                .without_spare(no_spare);
             match source.check() {
                 Ok(()) => {
                     let session = Session::for_web(source);
@@ -180,6 +186,7 @@ fn on_session(command: Command) -> Result<u8, String> {
             database,
             data_storage,
             max_runs,
+            no_spare,
             idle_timeout,
             wait,
             output,
@@ -189,6 +196,7 @@ fn on_session(command: Command) -> Result<u8, String> {
                 database,
                 data_storage,
                 max_runs: max_runs.map(|n| n as usize),
+                no_spare,
                 idle_minutes: idle_timeout,
                 wait: wait.timeout,
             };

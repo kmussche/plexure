@@ -55,7 +55,8 @@ impl Trace {
                 self.asked = Some(now);
                 return;
             }
-            Request::Diagnose { .. } => return,
+            // The session's, not the driver's.
+            Request::Diagnose { .. } | Request::Prepare { .. } | Request::Begin => return,
         };
         self.push(now, format!("to the worker: {line}"));
     }

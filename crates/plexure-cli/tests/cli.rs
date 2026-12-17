@@ -667,6 +667,62 @@ fn a_load_of_what_was_changed_since_is_replaced_once() {
 }
 
 #[test]
+fn a_reload_takes_the_spare_worker_which_has_the_libraries() {
+    let path = script(
+        "import os\nimport installed\nimport plexure\n\n\n@plexure.node()\ndef pids() -> str:\n    \
+         return f'{installed.PID} {os.getpid()}'\n",
+    );
+    // What a spare imports ahead is what is installed.
+    let installed = path.with_file_name("site-packages");
+    std::fs::create_dir_all(&installed).unwrap();
+    let imports = path.with_file_name("imports");
+    std::fs::write(
+        installed.join("installed.py"),
+        "import os, pathlib\nPID = os.getpid()\n\
+         with open(pathlib.Path(__file__).parents[1] / 'imports', 'a') as file:\n    \
+         file.write(f'{PID}\\n')\n",
+    )
+    .unwrap();
+    let importers = |count: usize| {
+        let begin = Instant::now();
+        loop {
+            let text = std::fs::read_to_string(&imports).unwrap_or_default();
+            if text.lines().count() >= count {
+                return text.lines().map(str::to_owned).collect::<Vec<_>>();
+            }
+            assert!(begin.elapsed() < Duration::from_secs(20), "{text:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let tree = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python");
+    // What `source` has, which in the nix check is where `plexure` is, with the
+    // installed module first.
+    let inherited = std::env::var_os("PYTHONPATH").unwrap_or_default();
+    let built = tree.join("plexure/_plexure.abi3.so").exists();
+    let paths = std::iter::once(installed)
+        .chain(built.then_some(tree))
+        .chain(std::env::split_paths(&inherited));
+    let paths = std::env::join_paths(paths).unwrap();
+    for spare in [true, false] {
+        std::fs::write(&imports, "").unwrap();
+        let source = source(path.clone())
+            .with_env("PYTHONPATH", paths.clone())
+            .without_spare(!spare);
+        let session = Session::new(source);
+        session.wait_loaded();
+        // The first worker, and then the spare, which imports ahead of a load.
+        let ahead = importers(if spare { 2 } else { 1 });
+        session.reload();
+        session.wait_loaded();
+        let pids = result(&session, "pids").0;
+        let (at_import, at_run) = pids.trim_matches('\'').split_once(' ').unwrap();
+        assert_eq!(at_import, at_run);
+        assert_eq!(ahead.get(1).is_some_and(|pid| pid == at_run), spare);
+        session.close();
+    }
+}
+
+#[test]
 fn changes_of_imported_project_modules_are_noticed() {
     let path = script(
         "import helper\nimport plexure\n\n\n@plexure.node()\ndef double(x: float) -> float:\n    return helper.FACTOR * x\n",

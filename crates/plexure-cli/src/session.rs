@@ -80,6 +80,21 @@ impl Drop for Worker {
     }
 }
 
+/// What a spare worker imports ahead, see [`Request::Prepare`].
+#[derive(Clone, PartialEq)]
+struct Preload {
+    modules: Vec<String>,
+    sources: Vec<PathBuf>,
+    imports: Vec<String>,
+}
+
+/// A worker which imports libraries ahead of the next load of `path`.
+struct Spare {
+    path: PathBuf,
+    preload: Preload,
+    worker: Worker,
+}
+
 /// A graph and what computes it.
 #[derive(Default)]
 struct Computed {
@@ -476,6 +491,10 @@ struct State {
     retiring: Vec<Computed>,
     /// Fingerprint of the script as of the latest load that was started.
     loaded: Fingerprint,
+    /// A worker with libraries imported, for the next load.
+    spare: Option<Spare>,
+    /// What the last load of each file said a spare is to import.
+    preloads: BTreeMap<PathBuf, Preload>,
     /// Whether that load replaced one whose files had changed, which watching
     /// does only once in a row: else saving again and again could keep the
     /// file from ever being loaded.
@@ -585,6 +604,18 @@ impl State {
         }
         engine.set_without_browsers(self.pyodide == Some(PyodideMode::Off));
         engine.set_max_runs(self.runs_at_once());
+    }
+
+    /// The spare worker of the chosen file, told to import it, if there is one
+    /// which still runs.
+    fn take_spare(&mut self) -> Option<Worker> {
+        let path = self.source.file()?;
+        let mut spare = self.spare.take_if(|spare| spare.path == path)?;
+        if !matches!(spare.worker.child.try_wait(), Ok(None)) {
+            return None;
+        }
+        spare.worker.requests.send(Request::Begin).ok()?;
+        Some(spare.worker)
     }
 
     /// How many runs of node functions are underway at once at the most.
@@ -1114,6 +1145,7 @@ impl Session {
             state.loaded = Vec::new();
             state.changed = false;
         }
+        self.inner.keep_spare(&mut state);
         self.inner.publish(&mut state);
     }
 
@@ -1146,6 +1178,7 @@ impl Session {
     /// them, before the program exits.
     pub fn close(&self) {
         let mut state = self.lock();
+        state.spare = None;
         let now = state.now();
         let State { shown, parked, .. } = &mut *state;
         let parked = parked.values_mut().map(|p| &mut p.computed);
@@ -3054,7 +3087,12 @@ impl Session {
         state.next_worker += 1;
         // Without a file there is nothing to import: the graph stays empty.
         if let Some(command) = state.source.command() {
-            match spawn(&self.inner, command, state.next_worker) {
+            let spare = state.take_spare();
+            let worker = match spare {
+                Some(worker) => Ok(worker),
+                None => spawn(&self.inner, command, state.next_worker),
+            };
+            match worker {
                 Ok(worker) => state.loading = Some(worker),
                 Err(error) => {
                     let error = format!("cannot run {}: {error}", state.source.python());
@@ -3062,6 +3100,8 @@ impl Session {
                     state.error = Some(error);
                 }
             }
+            // For a load which follows before this one is done.
+            self.inner.keep_spare(state);
         }
         self.inner.publish(state);
     }
@@ -3426,6 +3466,42 @@ impl Inner {
         }
     }
 
+    /// Has a spare worker ready for the next load of the chosen file, once a
+    /// load has said what it is to import.
+    fn keep_spare(&self, state: &mut State) {
+        let path = state.source.file().filter(|_| state.source.spare());
+        let wanted = path.and_then(|path| Some((state.preloads.get(&path)?.clone(), path)));
+        let Some((preload, path)) = wanted else {
+            state.spare = None;
+            return;
+        };
+        let right = |spare: &Spare| spare.path == path && spare.preload == preload;
+        if state.spare.as_ref().is_some_and(right) {
+            return;
+        }
+        let Some(mut command) = state.source.command() else {
+            return;
+        };
+        command.arg("--spare");
+        state.next_worker += 1;
+        let me = self.me.upgrade().expect("a session which is in use");
+        // Without one the next load starts a worker as the first did.
+        state.spare = spawn(&me, command, state.next_worker)
+            .ok()
+            .map(|worker| {
+                let _ = worker.requests.send(Request::Prepare {
+                    modules: preload.modules.clone(),
+                    sources: preload.sources.clone(),
+                    imports: preload.imports.clone(),
+                });
+                Spare {
+                    path,
+                    preload,
+                    worker,
+                }
+            });
+    }
+
     fn loaded(
         &self,
         state: &mut State,
@@ -3680,10 +3756,17 @@ impl Inner {
                 graph,
                 browser,
                 sources,
+                preload,
+                imports,
                 jobs,
             })) = event
             else {
                 return;
+            };
+            let preload = Preload {
+                modules: preload,
+                sources: sources.clone(),
+                imports,
             };
             match graph.build() {
                 Ok(graph) => {
@@ -3691,6 +3774,10 @@ impl Inner {
                     state = back;
                     if go_on {
                         self.loaded(&mut state, graph, browser, sources, jobs);
+                        if let Some(path) = state.source.file() {
+                            state.preloads.insert(path, preload);
+                        }
+                        self.keep_spare(&mut state);
                     }
                 }
                 Err(e) => self.load_failed(&mut state, e.to_string()),

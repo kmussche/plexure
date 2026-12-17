@@ -23,6 +23,8 @@ pub struct Source {
     /// How many runs of node functions there are at once at the most, if the
     /// command line says: no UI changes it.
     max_runs: Option<usize>,
+    /// Set to start every worker when it is needed, without a spare.
+    no_spare: bool,
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -52,7 +54,19 @@ impl Source {
             database: given("PLEXURE_DATABASE"),
             data_storage: given("PLEXURE_DATA_STORAGE"),
             max_runs: None,
+            no_spare: false,
         }
+    }
+
+    /// Keeps no spare worker which has the libraries imported ahead, if `off`.
+    pub fn without_spare(mut self, off: bool) -> Self {
+        self.no_spare |= off;
+        self
+    }
+
+    /// Whether a spare worker is kept.
+    pub fn spare(&self) -> bool {
+        !self.no_spare
     }
 
     /// Keeps results in this database instead, if one is given.

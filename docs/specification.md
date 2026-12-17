@@ -1591,6 +1591,21 @@ cannot be used at all, Plexure works without keeping anything.
 ## Computation
 Functions run in a long-running Python worker process, which is replaced on reload.
 
+So that a reload does not wait for libraries to be imported again, a session keeps a
+**spare worker** for the chosen file once it has loaded: a Python process which has
+imported the installed modules the last load had imported (those in `site-packages`,
+`dist-packages` or the standard library, in the order they were first imported), and
+imports the file when it is told to. The next load takes it, and another one is started.
+The project's own modules, editable installs and modules which use Plexure are never
+imported ahead. It is only a head start: the spare replaces itself by a fresh process
+before importing the file if a file of a module it imported has changed (an upgrade), if
+an import statement of the project is gone (else the file could work only because of what
+is left of it), or if the project now has a file with the name of such a module. A script
+which sets something up *before* importing a library (an environment variable read at
+import) is not detected: `--no-spare` of `plexure ui`, `web`, `serve` and `start` turns
+the spare off. What libraries log or print while being imported ahead is not in the
+Logging tab. The spare takes the memory of the libraries a second time.
+
 Computation happens "live": a node runs as soon as everything in its parameter set has a
 value (nodes without parameters run on load).
 

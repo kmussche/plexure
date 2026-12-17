@@ -239,6 +239,7 @@ pub struct Start {
     pub database: Option<PathBuf>,
     pub data_storage: Option<PathBuf>,
     pub max_runs: Option<usize>,
+    pub no_spare: bool,
     pub idle_minutes: f64,
     pub wait: f64,
 }
@@ -297,6 +298,9 @@ fn spawn(options: &Start) -> Result<Info, String> {
     }
     if let Some(n) = options.max_runs {
         command.arg("--max-runs").arg(n.to_string());
+    }
+    if options.no_spare {
+        command.arg("--no-spare");
     }
     command
         .arg("--")

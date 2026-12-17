@@ -44,6 +44,10 @@ views, keeping results, and then the advanced features. The command line is last
   modules of your project which it imported (those below its directory, not in hidden
   directories or `site-packages`); modules imported later, inside a node function, are
   not watched. A file that fails to import leaves the previous graph working.
+- Reloading does not wait for your libraries to be imported again: Plexure keeps a spare
+  Python process which has them already, at the cost of their memory a second time. If
+  your script sets something up *before* importing a library, such as an environment
+  variable which it reads at import, start with `--no-spare`.
 - The web UI runs your code on request. With `--host`, anyone who can reach it can run
   any Python file below the root. Changing the root there is only possible on the same
   machine and when listening there, unless `--allow-root-change` is given, with which

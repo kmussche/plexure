@@ -42,6 +42,7 @@ from plexure import (
     _pyodide,
     _setter,
     _shapes,
+    _spare,
     _store,
 )
 from plexure._plexure import (
@@ -2364,6 +2365,9 @@ class Worker:
                 "graph": graph,
                 "sources": [str(path) for path in _local_paths(script)],
             }
+            # For the spare worker of the next load.
+            loaded["preload"] = _spare.preloadable()
+            loaded["imports"] = _spare.imports(loaded["sources"])
             if declared := plexure.jobs():
                 loaded["jobs"] = declared
             if any(node.get("browser") for node in graph["nodes"]):
@@ -2940,11 +2944,31 @@ def _print_stacks_on_signal() -> None:
         faulthandler.register(signal.SIGUSR1, file=sys.__stderr__, all_threads=True)
 
 
+def _wait_as_spare(requests: typing.TextIO, script: Path) -> bool:
+    """Imports what Plexure says ahead of time, then waits to be told to load
+    ``script``. Says whether this process can, else a fresh one has to."""
+    line = requests.readline()
+    if not line:
+        os._exit(0)
+    prepare = json.loads(line)
+    # As the file will see them.
+    sys.path[0] = str(script.parent)
+    prepared = _spare.Prepared(
+        prepare["modules"], prepare["sources"], prepare["imports"]
+    )
+    # Unless Plexure is gone before.
+    while line := requests.readline():
+        if json.loads(line)["op"] == "begin":
+            return not prepared.stale(script)
+    os._exit(0)
+
+
 def main() -> None:
     # Keep the protocol channels to ourselves: what the script prints goes to
     # stderr, and it reads nothing from stdin.
-    requests = os.fdopen(os.dup(0), "r", encoding="utf-8")
-    events = os.fdopen(os.dup(1), "w", encoding="utf-8", errors="backslashreplace")
+    stdin, stdout = os.dup(0), os.dup(1)
+    requests = os.fdopen(stdin, "r", encoding="utf-8")
+    events = os.fdopen(stdout, "w", encoding="utf-8", errors="backslashreplace")
     null = os.open(os.devnull, os.O_RDONLY)
     os.dup2(null, 0)
     os.dup2(2, 1)
@@ -2955,7 +2979,14 @@ def main() -> None:
     _print_stacks_on_signal()
 
     script = Path(sys.argv[1]).resolve()
+    spare = "--spare" in sys.argv[2:]
     sys.argv = [str(script)]
+    if spare and not _wait_as_spare(requests, script):
+        # A fresh process, with the pipes as this one was given them.
+        sys.stderr.flush()
+        os.dup2(stdin, 0)
+        os.dup2(stdout, 1)
+        os.execv(sys.executable, [sys.executable, "-m", "plexure._worker", str(script)])
     worker = Worker(events)
     if worker.load(script):
         for line in requests:

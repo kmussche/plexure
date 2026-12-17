@@ -27,3 +27,6 @@ pytest for what is preloaded and when a spare starts afresh; session tests.
 
 ## Docs
 Specification ("Reloading"), guide, architecture (processes).
+
+## Done
+As planned. What libraries log while imported ahead is lost (the specification says so).

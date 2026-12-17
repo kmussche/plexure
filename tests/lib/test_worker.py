@@ -3524,3 +3524,71 @@ def numbers() -> np.ndarray:
     assert "nested" in written(1, "csv").lower()
     assert written(2, "csv") == b"value\n2024-03-01\nNaT\n"
     assert written(3, "ndjson") == b'{"value": 1.0}\n{"value": null}\n'
+
+
+SPARE = """
+import os
+
+import installed
+from plexure import node
+
+@node()
+def pid() -> int:
+    return os.getpid()
+"""
+
+
+@pytest.mark.parametrize("change", ["nothing", "upgraded", "import gone", "shadowed"])
+def test_a_spare_is_used_only_while_it_cannot_make_a_difference(tmp_path, change):
+    packages = tmp_path / "site-packages"
+    packages.mkdir()
+    log = tmp_path / "imports"
+    module = f"with open({str(log)!r}, 'a') as file:\n    file.write('imported\\n')\n"
+    (packages / "installed.py").write_text(module)
+    (packages / "extra.py").write_text("")
+    script = tmp_path / "nodebook.py"
+    script.write_text(SPARE + "\nimport extra\n")
+    paths = [str(Path(plexure.__file__).parents[1]), str(packages)]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(paths)}
+    worker = subprocess.Popen(
+        [sys.executable, "-m", "plexure._worker", str(script), "--spare"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        send(
+            worker,
+            op="prepare",
+            modules=["installed", "extra"],
+            sources=[str(script)],
+            imports=["extra", "installed", "os", "plexure:node"],
+        )
+        # Once it has imported ahead, which nothing but the module says.
+        deadline = time.monotonic() + 30
+        while not log.exists() or not log.read_text():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        # The last module of the list is imported right after.
+        time.sleep(0.2)
+        if change == "upgraded":
+            (packages / "installed.py").write_text(module + "VALUE = 22\n")
+        elif change == "import gone":
+            script.write_text(SPARE)
+        elif change == "shadowed":
+            (tmp_path / "extra.py").write_text("")
+        send(worker, op="begin")
+        loaded = receive(worker)
+        assert loaded["event"] == "loaded", loaded
+        assert loaded["preload"].index("installed") >= 0
+        assert "plexure" not in loaded["preload"]
+        send(worker, op="run", run=1, node=0, args=[], dark=False)
+        event = receive(worker)
+        # The same process either way: a fresh one replaces it in place.
+        assert event["output"]["text"] == str(worker.pid), event
+        # A fresh process imports the module again.
+        assert len(log.read_text().splitlines()) == (1 if change == "nothing" else 2)
+    finally:
+        worker.kill()
+        worker.wait()

@@ -147,6 +147,16 @@ pub struct StoreTo {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    /// The first request of a spare worker (`--spare`): the installed modules
+    /// to import ahead, and the sources of the project with what they import,
+    /// as the last load said.
+    Prepare {
+        modules: Vec<String>,
+        sources: Vec<PathBuf>,
+        imports: Vec<String>,
+    },
+    /// Tells a spare worker to import the file, as another worker does at once.
+    Begin,
     /// Call the function of `node`. Inputs without an argument keep their default.
     Run {
         run: RunId,
@@ -325,6 +335,13 @@ pub enum Event {
         /// the files whose change makes a reload due.
         #[serde(default)]
         sources: Vec<PathBuf>,
+        /// The installed modules which were imported, in order, which a spare
+        /// worker imports ahead of the next load.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        preload: Vec<String>,
+        /// What the import statements of `sources` name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        imports: Vec<String>,
         /// The jobs the file declares (`plexure.job`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         jobs: Vec<crate::job::CodeJob>,
