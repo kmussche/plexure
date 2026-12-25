@@ -35,6 +35,7 @@ from typing import Any, ClassVar
 import plexure
 from plexure import (
     _codec,
+    _digest,
     _display,
     _frames,
     _logging,
@@ -2071,6 +2072,8 @@ class Worker:
         self.names: list[str] = []
         # Whether the results of each node go into a database.
         self.stored: list[bool] = []
+        # Whether each node is tracked by value, so that its results need a digest.
+        self.by_value: list[bool] = []
         # What :mod:`plexure._store` is told of each node whose results are not
         # primitive.
         self.objects: list[dict | None] = []
@@ -2218,6 +2221,7 @@ class Worker:
             return
         self.results[run] = value
         output = {"text": _text(value), "ty": annotation, "mismatch": False}
+        self.add_digest(node, value, output)
         self.send({"event": "done", "run": run, "output": output})
 
     def load_object(self, run: int, node: int, stored: dict, data: str | None) -> None:
@@ -2238,6 +2242,7 @@ class Worker:
             if not matches(result):
                 raise TypeError("the stored result is not of the annotated type")
             shown = self.describe(node, result)
+            self.add_digest(node, result, shown[0])
         except BaseException as error:
             self.send({"event": "failed", "run": run, "failure": _failure(error)})
             return
@@ -2341,6 +2346,7 @@ class Worker:
                 p["source"] for p in graph["parameters"] if p.get("optional")
             }
             self.stored = [node.get("persist", False) for node in graph["nodes"]]
+            self.by_value = [node.get("by_value", False) for node in graph["nodes"]]
             self.objects = [
                 {
                     "stored_as": node["stored_as"],
@@ -2584,6 +2590,7 @@ class Worker:
             if cancelled():
                 return
             output, table, images, tree = self.describe(node, result)
+            self.add_digest(node, result, output)
             if files:
                 output["files"] = files
             _restore_backend_variable()
@@ -2605,6 +2612,16 @@ class Worker:
                 self.send({"event": "failed", "run": run, "failure": failure})
             return
         self.report(run, result, output, table, images, tree)
+
+    def add_digest(self, node: int, result: Any, output: dict) -> None:
+        """Says in ``output`` what tells ``result`` apart, of a node tracked by value."""
+        if not self.by_value[node]:
+            return
+        if output["mismatch"]:
+            returns = self.returns[node]
+            output["digest"] = {"none": f"it is not of the annotated type {returns}"}
+        else:
+            output["digest"] = _digest.digest(result)
 
     def describe(self, node: int, result: Any) -> tuple:
         """What is said about a result of ``node``, and what its views show."""

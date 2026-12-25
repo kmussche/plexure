@@ -466,6 +466,10 @@ pub struct Node {
     /// of what takes from it, is kept over a reload.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub impure: bool,
+    /// Tracked by value (`tracked_by="value"`): what takes from it depends on
+    /// what it returns, not on what that is computed from.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_value: bool,
     /// Only computed once something shows or needs its result.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lazy: bool,
@@ -510,6 +514,7 @@ impl Node {
             worker: None,
             confirm: false,
             impure: false,
+            by_value: false,
             lazy: false,
             disabled: false,
             view: None,
@@ -1053,6 +1058,43 @@ impl Graph {
     pub fn parameter_set(&self, node: NodeId) -> &BTreeSet<ParamKey> {
         static NONE: BTreeSet<ParamKey> = BTreeSet::new();
         self.index.parameter_sets.get(node.0).unwrap_or(&NONE)
+    }
+
+    /// The parameters results of `node` are found by: those of
+    /// [`Self::parameter_set`] which do not only get to it through nodes tracked
+    /// by value ([`Node::by_value`]), whose values count instead.
+    pub fn key_parameters(&self, node: NodeId) -> &BTreeSet<ParamKey> {
+        &self.key_set(node).params
+    }
+
+    /// The nodes tracked by value whose values results of `node` are found by,
+    /// each with a tag which tells apart what overrides ([`Input::overrides`])
+    /// it is computed with; `0` without any.
+    pub fn key_values(&self, node: NodeId) -> &BTreeSet<(NodeId, u64)> {
+        &self.key_set(node).values
+    }
+
+    fn key_set(&self, node: NodeId) -> &index::KeySet {
+        static NONE: index::KeySet = index::KeySet {
+            params: BTreeSet::new(),
+            values: BTreeSet::new(),
+        };
+        self.index.key_sets.get(node.0).unwrap_or(&NONE)
+    }
+
+    /// The tag (see [`Self::key_values`]) of a value taken with `input`, which has
+    /// `tag` where that takes it from. It says the same in another process, and
+    /// after the parameters have moved.
+    pub fn tag_through(&self, input: &Input, tag: u64) -> u64 {
+        if input.overrides.is_empty() {
+            return tag;
+        }
+        let mut said: Vec<_> = (input.overrides.iter())
+            .map(|o| (self.parameter_identity(o.key), o.value.as_str()))
+            .collect();
+        said.sort_unstable();
+        let text = format!("{said:?}{tag}");
+        crate::database::hash(&text).max(1)
     }
 
     /// The nodes affected by a parameter.

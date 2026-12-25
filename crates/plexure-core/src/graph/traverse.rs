@@ -80,6 +80,56 @@ impl Graph {
         nodes(&self.reach(start, Direction::Upstream, EdgeKind::carries_result))
     }
 
+    /// `node` and the nodes upstream of it which results of it are found by: not
+    /// those tracked by value ([`Node::by_value`]), whose values count, nor what
+    /// is only upstream of these.
+    pub fn key_nodes(&self, node: NodeId) -> BTreeSet<NodeId> {
+        self.nodes_up_to_values(node, Direction::Upstream)
+            .into_iter()
+            .filter(|&n| n == node || !self.nodes()[n.0].by_value)
+            .collect()
+    }
+
+    /// `node` and the nodes downstream of it which take from it other than through
+    /// a node tracked by value, up to and including those.
+    pub fn downstream_to_values(&self, node: NodeId) -> BTreeSet<NodeId> {
+        if self.node(node).is_some_and(|n| n.by_value) {
+            return BTreeSet::from([node]);
+        }
+        self.nodes_up_to_values(node, Direction::Downstream)
+    }
+
+    /// `start` and the nodes in `direction` of it, not walking on from those
+    /// tracked by value.
+    fn nodes_up_to_values(&self, start: NodeId, direction: Direction) -> BTreeSet<NodeId> {
+        let mut found = BTreeSet::from([start]);
+        let mut todo = vec![start];
+        while let Some(id) = todo.pop() {
+            for vertex in self.next(id, direction) {
+                if found.insert(vertex) && !self.nodes()[vertex.0].by_value {
+                    todo.push(vertex);
+                }
+            }
+        }
+        found
+    }
+
+    /// The nodes `node` takes results from, or which take that of it.
+    fn next(&self, node: NodeId, direction: Direction) -> Vec<NodeId> {
+        let vertex = Vertex::Node(node);
+        let passes = |edge: &Edge| edge.kind.carries_result();
+        match direction {
+            Direction::Upstream => {
+                let edges = self.incoming(vertex).filter(passes);
+                edges.filter_map(|e| e.from.node()).collect()
+            }
+            Direction::Downstream => {
+                let edges = self.outgoing(vertex).filter(passes);
+                edges.filter_map(|e| e.to.node()).collect()
+            }
+        }
+    }
+
     /// The nodes that depend on `node`, directly or indirectly.
     pub fn downstream_nodes(&self, node: NodeId) -> BTreeSet<NodeId> {
         let start = [Vertex::Node(node)];
@@ -123,17 +173,16 @@ impl Graph {
         nodes(&found)
     }
 
-    /// The edges to `node` and to the nodes upstream of it.
+    /// The edges to `node` and to the nodes upstream of it which results of it
+    /// are found by.
     fn taken(&self, node: NodeId) -> impl Iterator<Item = Edge> + '_ {
-        let mut found = self.upstream_nodes(node);
-        found.insert(node);
-        found
+        self.key_nodes(node)
             .into_iter()
             .flat_map(|n| self.incoming(Vertex::Node(n)))
     }
 
-    /// The nodes whose history `node` is computed from: those it queries, or a
-    /// node upstream of it does.
+    /// The nodes whose history results of `node` are found by: those it queries,
+    /// or a node upstream of it does (not through one tracked by value).
     pub fn history_set(&self, node: NodeId) -> BTreeSet<NodeId> {
         let queries = self
             .taken(node)
@@ -141,12 +190,12 @@ impl Graph {
         queries.filter_map(|e| e.from.node()).collect()
     }
 
-    /// The tables of metadata `node` is computed from, as `(table, all)`: those
-    /// it is bound to, or a node upstream of it is.
+    /// The tables of metadata results of `node` are found by, as `(table, all)`:
+    /// those it is bound to, or a node upstream of it is (not through one tracked
+    /// by value).
     pub fn table_set(&self, node: NodeId) -> BTreeSet<(MetadataId, bool)> {
-        let mut upstream = self.upstream_nodes(node);
-        upstream.insert(node);
-        let inputs = upstream
+        let inputs = self
+            .key_nodes(node)
             .into_iter()
             .filter_map(|n| self.node(n))
             .flat_map(|n| &n.inputs);

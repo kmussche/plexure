@@ -2051,11 +2051,49 @@ part of what its result is kept by:
 - **A file which keeps changing** while what reads it is computed (a node writing the
   file it takes or names) computes it again twice, then no more; the node has a warning.
 - **`@node(pure=False)`** says the result does not follow from what the node takes:
-  nothing of it, or of what takes from it, is kept over a reload. It cannot be combined
-  with `persist`.
+  nothing of it, or of what takes from it, is kept over a reload (unless it, or a node
+  between them, is tracked by value). It cannot be combined with `persist`.
+- **`@node(tracked_by="value")`** says that what is downstream depends on what the node
+  returns, not on what that is computed from; see "Nodes tracked by value".
 - A `version` given by hand says when stored results (`persist`) change: the files do not
   make a stored row outdated then.
 - Automatic jobs do not start over when a file changes.
+
+### Nodes tracked by value
+Results downstream of a node are found by what the node is computed from: it is *tracked by
+inputs* (`tracked_by="inputs"`, the default). `@node(tracked_by="value")` has them found by
+what it returns: it is *tracked by value*. That helps where a node often returns the same
+for something else, such as one which loads a file, asks a server or rounds.
+
+- In what results downstream are kept by, a digest of the node's result takes the place of
+  the parameters, files, history, records and code versions upstream of the node. A
+  parameter which also gets there another way still counts. So does what an input overrides
+  (`override`): the same node taken with other values is another digest.
+- It is said of one node and not inherited. With `load` (by value) → `clean` → `plot`,
+  results of `clean` and of `plot` are both found by the digest of `load`; a `clean` which
+  returns the same for another `load` still computes `plot` again.
+- Only nodes downstream with `cache` or `persist` have results to be found; the others run
+  again as before, whatever the value.
+- Until the node has a result, what is downstream waits for it, also what may be stored:
+  the node runs first, or is itself found. While it fails, nothing downstream is shown.
+- **Recompute** of the node runs it, and what is downstream looks for its results by the
+  new value. "Clear" drops all that is kept downstream, as of any node.
+- It goes with `pure=False`: the node runs on every load, and what is downstream may be kept
+  over a reload, or stored, which it may not be otherwise. Files the node reads
+  (`track_file`) compute the node again when they change, and what follows only for another
+  value.
+- **Types.** Everything `persist` can store, enums and `Literal`s: the return annotation has
+  to say one of them, else declaring the node fails. A node returning a `Parameter` cannot
+  be tracked by value; what takes the parameter goes by its value already.
+- **The digest** is made by the worker right after a run, and when a result is read from the
+  database. It is of the exact contents: the type, all numbers to the last bit, the names
+  and types of columns, the order of rows and of the keys of a dict. How arrays and
+  Polars data frames are laid out in memory does not count.
+- A result which has no digest, as it is not of the annotated type or holds something which
+  cannot be stored, counts as a new value every time: the node has a warning saying why,
+  and what is computed from it is not stored in the database.
+- Selecting a stored row downstream cannot restore the parameters upstream of the node,
+  which are no columns: several values of them may lead to the same result.
 
 ### Memory cache
 Any result can be cached, of any type, also one that does not match the annotation.
@@ -2066,7 +2104,8 @@ Any result can be cached, of any type, also one that does not match the annotati
   that fails to import keeps the previous graph and its cache. Sessions of files which are
   not shown keep theirs.
 - A successful reload keeps the results which still hold, and drops the others. A result
-  holds if its node is still `cache=True`; the node and everything upstream of it have the
+  holds if its node is still `cache=True`; the node and everything upstream of it (up to
+  nodes tracked by value, whose digests have to be the same instead) have the
   same code version (or the same `version` given by hand) and return annotation and are
   wired the same; the choices of its parameters are the same; none of them is
   `pure=False` or `confirm=True`; and neither the node nor its new version has a named
@@ -2131,11 +2170,14 @@ repository, or else its full path. It has:
   the user interface. Where inputs are bound conditionally (see "Conditional bindings"),
   upstream is that of every branch, and a column which only some branches have may be empty
   (NULL, no `NOT NULL`): where the result was computed with another branch. Such rows are found
-  with `IS`, not `=`. The same goes for `q:` and `a:` columns, and for the column of a
+  with `IS`, not `=`. The same goes for `q:`, `a:` and `n:` columns, and for the column of a
   parameter whose node may return `None` (see "Parameters defined by nodes"): empty where
   it was not used. Whether it may is part of the fingerprint;
 - a column `v:<node>` per versioned node upstream;
 - a column `q:<node>` per node queried by it or upstream of it, with a digest of the data;
+- a column `n:<node>` per node upstream which is tracked by value (see "Nodes tracked by
+  value"), with the digest of its result, instead of the columns for what is only upstream
+  of that node (`n:<node>:<hash>` for one taken through `override`);
 - a column `result`;
 - for results which are not primitive, a column `format` which says what is in `result`:
   `file` (the path relative to the data storage), `npy` (the bytes of an array, a blob) or

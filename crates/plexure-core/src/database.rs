@@ -233,6 +233,9 @@ pub(crate) fn unique_names(taken: &mut HashSet<String>, name: String) -> String 
     unique
 }
 
+/// What the digest of a result starts with which is like no other.
+pub const UNIQUE: &str = "unique:";
+
 /// The table of one version of a node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
@@ -285,6 +288,14 @@ impl Table {
                     Source::Version(version) => return Ok(Cell::Text(version.clone())),
                     Source::Data(of) => {
                         return match key.data.iter().find(|(n, _)| n == of) {
+                            // Nothing is found by it again.
+                            Some((TrackedData::Value { .. }, digest))
+                                if digest.starts_with(UNIQUE) =>
+                            {
+                                Err("a node upstream which is tracked by value returned \
+                                     what cannot be compared"
+                                    .into())
+                            }
                             Some((_, digest)) => Ok(Cell::Text(digest.clone())),
                             None if column.optional => Ok(Cell::Null),
                             None => Err("a query has no data".into()),
@@ -325,7 +336,9 @@ impl Table {
                 Source::Data(TrackedData::Query(node)) => digests.get(node),
                 // Those of the current values cannot be told by.
                 // Not columns: who gives a version says when results change.
-                Source::Data(TrackedData::Table { .. } | TrackedData::File(_)) => None,
+                Source::Data(
+                    TrackedData::Table { .. } | TrackedData::File(_) | TrackedData::Value { .. },
+                ) => None,
             };
             *cell != Cell::Null && now.is_some_and(|now| *cell != Cell::Text(now.clone()))
         })
@@ -570,9 +583,11 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             ));
         }
     };
+    // What is behind a node tracked by value counts by that.
     let upstream: Vec<_> = graph
-        .upstream_nodes(id)
+        .key_nodes(id)
         .into_iter()
+        .filter(|&n| n != id)
         .filter_map(|n| graph.node(n))
         .collect();
     let queried: Vec<_> = graph
@@ -580,7 +595,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         .into_iter()
         .filter_map(|n| graph.node(n))
         .collect();
-    let params = graph.parameter_set(id);
+    let params = graph.key_parameters(id);
     for &key in params {
         if let ParamKey::Explicit { parameter } = key
             && graph.parameter(parameter).is_some_and(|p| p.name.is_none())
@@ -639,7 +654,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             },
         });
         // Not part of the result of every choice.
-        let optional = !always.parameter_set(id).contains(&key);
+        let optional = !always.key_parameters(id).contains(&key);
         columns.push(Column {
             name: column,
             ty,
@@ -716,6 +731,21 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         });
         sources.push(Source::Data(TrackedData::Table { table: of, all }));
     }
+    let always_taken = always.key_values(id);
+    for &(of, tag) in graph.key_values(id) {
+        let name = graph.node(of).map_or("", |n| n.name.as_str());
+        // The same node with other values of parameters.
+        let through = match tag {
+            0 => String::new(),
+            _ => format!(":{tag:016x}"),
+        };
+        columns.push(Column {
+            name: format!("n:{}{through}", encode(name)),
+            ty: ColumnType::Text,
+            optional: !always_taken.contains(&(of, tag)),
+        });
+        sources.push(Source::Data(TrackedData::Value { node: of, tag }));
+    }
     match result {
         ResultType::Value(ty) => fields.push(Field {
             name: RESULT.into(),
@@ -756,7 +786,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
     })
 }
 
-/// How `node` and everything `upstream` of it are wired, ordered by name: what
+/// How `node` and what is `upstream` of it are wired, ordered by name: what
 /// each input is bound to, and what it gets which no value of a parameter says.
 /// Fails for a default which cannot be compared.
 fn made_of(graph: &Graph, upstream: &[&Node], node: &Node) -> Result<Vec<Json>, String> {
@@ -849,16 +879,17 @@ enum Kept {
     Database,
 }
 
-/// The code versions of `node` and of everything upstream, and how they are
-/// wired; why its results are not found by that otherwise: one of them is not
+/// The code versions of `node` and of everything upstream (up to nodes tracked by
+/// value, of which only the values count), and how they are wired; why its results are not found by that otherwise: one of them is not
 /// pure (`pure=False`) or has no version. In memory, one which acts (`confirm`)
 /// is not kept either.
 fn made_from(graph: &Graph, id: NodeId, kept: Kept) -> Result<String, String> {
     let graph = &graph.all_branches();
     let node = graph.node(id).ok_or("there is no such node")?;
     let upstream: Vec<_> = graph
-        .upstream_nodes(id)
+        .key_nodes(id)
         .into_iter()
+        .filter(|&n| n != id)
         .filter_map(|n| graph.node(n))
         .collect();
     let mut versions = Vec::new();
@@ -884,7 +915,7 @@ fn made_from(graph: &Graph, id: NodeId, kept: Kept) -> Result<String, String> {
     versions.sort_unstable_by(|a, b| a.0.cmp(b.0));
     // What the choices of a parameter are, as values are kept by position.
     let choices: Vec<_> = graph
-        .parameter_set(id)
+        .key_parameters(id)
         .iter()
         .filter_map(|&key| match graph.parameter_kind(key)? {
             crate::value::Kind::Choice(choices) => Some(json!([
@@ -975,11 +1006,12 @@ fn conditional_of(graph: &Graph, conditional: &Conditional) -> Json {
 }
 
 /// The nodes upstream of `node` without a version: changes to their code are not
-/// noticed.
+/// noticed (those of nodes tracked by value are by their values).
 pub fn unversioned(graph: &Graph, node: NodeId) -> Vec<&str> {
     graph
-        .upstream_nodes(node)
+        .key_nodes(node)
         .into_iter()
+        .filter(|&n| n != node)
         .filter_map(|n| graph.node(n))
         .filter(|n| n.storage.version.is_none())
         .map(|n| n.name.as_str())
@@ -1039,7 +1071,7 @@ pub fn normalize_url(url: &str) -> String {
 }
 
 /// FNV-1a, which stays the same.
-fn hash(text: &str) -> u64 {
+pub(crate) fn hash(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, b| {
         (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })
@@ -1712,6 +1744,59 @@ mod tests {
         assert_ne!(a, file_name("example.org/a/b/dir/script.py"));
         let long = file_name(&"/é".repeat(500));
         assert!(long.len() < 120 && !long.contains('/'), "{long}");
+    }
+
+    #[test]
+    fn a_node_tracked_by_value_is_a_column_instead_of_what_is_behind_it() {
+        // `total(l=load, m=override(load, p="9"), y)`, with `load(p)`.
+        let build = |by_value: bool, version: &str, code: &str| {
+            let mut g = GraphBuilder::new();
+            let p = g.add_parameter("float", Some("p".into()));
+            let bound = Binding::Parameter { parameter: p };
+            let inputs = vec![input("x", "float", bound)];
+            let load = g.add_node("load", None, inputs, "dict").unwrap();
+            let from = |name: &str| input(name, "dict", Binding::Node { node: load });
+            let mut other = from("m");
+            other.overrides = vec![crate::graph::Override {
+                key: ParamKey::Explicit { parameter: p },
+                value: "9".into(),
+            }];
+            let inputs = vec![from("l"), other, input("y", "float", Binding::Implicit)];
+            let total = g.add_node("total", None, inputs, "float").unwrap();
+            g.nodes[load.0].by_value = by_value;
+            g.nodes[load.0].impure = by_value;
+            g.nodes[load.0].code = Some(code.into());
+            g.nodes[total.0].code = Some("t".into());
+            g.nodes[total.0].storage = versioned(version);
+            (g.build().unwrap(), total, load)
+        };
+        let (graph, total, load) = build(true, "1", "a");
+        let of = table(&graph, total, "a.py").unwrap();
+        let names: Vec<_> = of.columns.iter().map(|c| c.name.as_str()).collect();
+        let &(_, tag) = graph.key_values(total).last().unwrap();
+        assert_eq!(
+            names,
+            ["p:total.y", "n:load", &format!("n:load:{tag:016x}")]
+        );
+        assert!(of.columns.iter().all(|c| !c.optional));
+        let mut key = Key::of(&graph, total, |_| Some("1".into())).unwrap();
+        let value = |tag| TrackedData::Value { node: load, tag };
+        key.data = vec![(value(0), "a".into()), (value(tag), "b".into())];
+        let text = |text: &str| Cell::Text(text.into());
+        let row = [Cell::Real(1.0), text("a"), text("b")];
+        assert_eq!(of.row(&key).unwrap(), row);
+        // One which is like no other is not found again, so it is not stored.
+        key.data[1].1 = format!("{UNIQUE}3");
+        assert!(of.row(&key).unwrap_err().contains("cannot be compared"));
+        // Its code does not count, that of the others does.
+        let auto = |by_value, code| {
+            let (graph, total, _) = build(by_value, AUTO_VERSION, code);
+            auto_version(&graph, total)
+        };
+        assert_eq!(auto(true, "a").unwrap(), auto(true, "b").unwrap());
+        assert_ne!(auto(false, "a").unwrap(), auto(false, "b").unwrap());
+        assert_ne!(auto(true, "a").unwrap(), auto(false, "a").unwrap());
+        assert!(unversioned(&graph, total).is_empty());
     }
 
     #[test]

@@ -11,7 +11,7 @@ use super::*;
 use crate::contexts::{ClientContexts, FIRST_SESSION_CONTEXT};
 use crate::driver::Driver;
 use crate::graph::Override;
-use crate::protocol::{Displayed, Event};
+use crate::protocol::{Digest, Displayed, Event};
 use std::collections::VecDeque;
 
 const METHOD: ParamKey = ParamKey::Explicit {
@@ -51,6 +51,10 @@ impl Dice {
 /// `compare(exact=override(solve, method="exact"), fast=solve, scale)` and
 /// `mix(compare, wave)`, `solve` and `wave` with `cache` if `cache`.
 fn graph(cache: bool) -> Graph {
+    builder(cache).build().unwrap()
+}
+
+fn builder(cache: bool) -> GraphBuilder {
     let mut g = GraphBuilder::new();
     let method = g.add_parameter("str", Some("method".into()));
     let tolerance = g.add_parameter("float", Some("tolerance".into()));
@@ -104,6 +108,17 @@ fn graph(cache: bool) -> Graph {
         .add_node("view", None, vec![from("c", compare)], "float")
         .unwrap();
     g.nodes[view.0].lazy = true;
+    g
+}
+
+/// The same with results kept of all but `solve` and `scale`, which are tracked by
+/// value.
+fn tracked() -> Graph {
+    let mut g = builder(true);
+    for node in &mut g.nodes {
+        node.by_value = ["solve", "scale"].contains(&node.name.as_str());
+        node.storage.cache = !node.by_value && !node.confirm;
+    }
     g.build().unwrap()
 }
 
@@ -137,6 +152,9 @@ struct World {
     /// Runs the engine asked for, and the worker they were sent to.
     generation: u32,
     sent_to: BTreeMap<RunId, u32>,
+    /// What each run was given, as texts by input, and what it returned.
+    given: BTreeMap<RunId, BTreeMap<String, String>>,
+    returned: BTreeMap<RunId, String>,
     /// How many runs of functions may be underway at once; `usize::MAX` for
     /// no limit (which the cap changes of the steps leave alone).
     cap: usize,
@@ -145,7 +163,10 @@ struct World {
 
 impl World {
     fn new(seed: u64, cache: bool, loss: usize, cap: usize) -> Self {
-        let graph = graph(cache);
+        Self::of(graph(cache), seed, loss, cap)
+    }
+
+    fn of(graph: Graph, seed: u64, loss: usize, cap: usize) -> Self {
         let mut engine = Engine::default();
         if cap != usize::MAX {
             engine.set_max_runs(cap);
@@ -162,6 +183,8 @@ impl World {
             loss,
             generation: 0,
             sent_to: BTreeMap::new(),
+            given: BTreeMap::new(),
+            returned: BTreeMap::new(),
             cap,
             log: Vec::new(),
         };
@@ -238,8 +261,13 @@ impl World {
                     if self.lost() {
                         continue;
                     }
+                    let given = self.given.entry(run).or_default();
                     for arg in args {
+                        if let Arg::Value { name, text, .. } = &arg {
+                            given.insert(name.clone(), text.clone());
+                        }
                         if let Arg::Result { name, run: of } = arg {
+                            given.insert(name.clone(), self.returned[&of].clone());
                             assert!(
                                 self.worker.results.contains(&of),
                                 "run {run} is given `{name}` of run {of}, which the worker does not have\n{:#?}",
@@ -314,13 +342,65 @@ impl World {
             _ => {
                 self.note(format!("done {run} (node {node})"));
                 self.worker.results.insert(run);
-                self.write(Event::Done {
-                    run,
-                    output: output(&run.to_string()),
-                });
+                let output = self.computed(run, node);
+                self.write(Event::Done { run, output });
             }
         }
         true
+    }
+
+    /// What `node` returns for what `run` was given. Nodes tracked by value ask a
+    /// server, which often says the same, but not always what it said before, and
+    /// sometimes what cannot be compared.
+    fn computed(&mut self, run: RunId, node: usize) -> Output {
+        let by_value = self.graph.nodes()[node].by_value;
+        let hash = crate::database::hash(&format!("{node} {:?}", self.given[&run]));
+        let text = match by_value {
+            true => self.dice.below(2).to_string(),
+            false => hash.to_string(),
+        };
+        self.returned.insert(run, text.clone());
+        let digest = by_value.then(|| match self.dice.below(8) {
+            0 => Digest::None("it cannot be".into()),
+            _ => Digest::Of(text.clone()),
+        });
+        let digest = digest.map(Box::new);
+        Output {
+            digest,
+            ..output(&text)
+        }
+    }
+
+    /// Every result is what its function returns for what is there of its inputs
+    /// in the same context, wherever it was found.
+    fn check_results(&self) {
+        let engine = self.driver.engine();
+        for context in engine.contexts.ids() {
+            for node in engine.chosen.graph(context).nodes() {
+                let NodeState::Done { run, .. } = engine.instances.state_in(context, node.id)
+                else {
+                    continue;
+                };
+                for input in node.inputs.iter().filter(|i| i.overrides.is_empty()) {
+                    let now = match input.binding {
+                        Binding::Node { node } => match engine.instances.state_in(context, node) {
+                            NodeState::Done { run, .. } => self.returned[run].clone(),
+                            _ => continue,
+                        },
+                        Binding::Parameter { parameter } => {
+                            let key = ParamKey::Explicit { parameter };
+                            engine.resolved_in(context, key).expect("a value")
+                        }
+                        _ => continue,
+                    };
+                    assert_eq!(
+                        self.given[run][&input.name], now,
+                        "`{}.{}` of run {run} in context {context}\n{:#?}",
+                        node.name, input.name, self.log
+                    );
+                }
+            }
+        }
     }
 
     fn values(&mut self) -> Vec<(ParamKey, Option<String>)> {
@@ -611,6 +691,7 @@ impl World {
             assert!(rounds < 10_000, "never ends\n{:#?}", self.log);
         }
         self.check_displays();
+        self.check_results();
         let engine = self.driver.engine();
         let active: Vec<_> = engine.active().map(|a| (a.run, a.node)).collect();
         let sent: Vec<_> = active.iter().map(|(r, _)| self.sent_to.get(r)).collect();
@@ -640,7 +721,17 @@ fn explore(seeds: std::ops::Range<u64>, steps: usize, cache: bool, loss: usize) 
 
 fn explore_with(seeds: std::ops::Range<u64>, steps: usize, cache: bool, loss: usize, cap: usize) {
     for seed in seeds {
-        let mut world = World::new(seed, cache, loss, cap);
+        explore_world(World::new(seed, cache, loss, cap), steps);
+    }
+}
+
+fn explore_tracked(seeds: std::ops::Range<u64>, steps: usize, loss: usize, cap: usize) {
+    for seed in seeds {
+        explore_world(World::of(tracked(), seed, loss, cap), steps);
+    }
+}
+
+fn explore_world(mut world: World, steps: usize) {
         for _ in 0..steps {
             world.step();
         }
@@ -650,7 +741,6 @@ fn explore_with(seeds: std::ops::Range<u64>, steps: usize, cache: bool, loss: us
         world.reload();
         world.settle();
         assert_eq!(world.driver.engine().queued(), 0, "{:#?}", world.log);
-    }
 }
 
 #[test]
@@ -677,6 +767,18 @@ fn computation_settles_with_results_kept_when_things_are_lost_too() {
 fn computation_settles_with_debug_display_in_contexts_and_things_lost() {
     explore(8000..8100, 80, true, 8);
     explore_with(9000..9100, 80, false, 0, 2);
+}
+
+#[test]
+fn computation_settles_with_nodes_tracked_by_value() {
+    explore_tracked(10_000..10_150, 60, 0, usize::MAX);
+    explore_tracked(11_000..11_060, 80, 0, 2);
+}
+
+#[test]
+fn computation_settles_with_nodes_tracked_by_value_and_things_lost() {
+    explore_tracked(12_000..12_100, 60, 8, usize::MAX);
+    explore_tracked(13_000..13_060, 80, 8, 1);
 }
 
 #[test]

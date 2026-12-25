@@ -2772,6 +2772,7 @@ struct NodeDecorator {
     lazy: bool,
     disable: bool,
     pure: bool,
+    by_value: bool,
     storage: Storage,
 }
 
@@ -3217,6 +3218,11 @@ fn register(py: Python<'_>, declared: Arc<Declaration>, name: String) -> PyResul
         if storage.persist {
             return refused("cannot have persist");
         }
+        if settings.by_value {
+            return refused(
+                "cannot have tracked_by=\"value\": what takes the parameter goes by its value already",
+            );
+        }
         if decorations.image.is_some() || decorations.plot.is_some() {
             return refused("cannot have `image` or `plot`");
         }
@@ -3282,6 +3288,17 @@ fn register(py: Python<'_>, declared: Arc<Declaration>, name: String) -> PyResul
         if decorations.plot.is_some_and(|plot| !plot.interactive) {
             return refused("needs interactive plots: nothing can be selected in a picture");
         }
+    }
+    if settings.by_value
+        && !choice
+        && stored_as.is_none()
+        && ValueType::from_annotation(&returns).is_none()
+    {
+        return Err(PyTypeError::new_err(format!(
+            "node `{name}`: tracked_by=\"value\" needs a return annotation of a type whose \
+             values can be compared (float, int, bool, str, an enum, a data frame, an \
+             array, an image or a dict, list, tuple or pydantic model), not {returns}"
+        )));
     }
     if storage.persist {
         if settings.confirm && returns == "None" {
@@ -3519,6 +3536,7 @@ fn register(py: Python<'_>, declared: Arc<Declaration>, name: String) -> PyResul
     node.lazy = settings.lazy;
     node.disabled = settings.disable;
     node.impure = !settings.pure;
+    node.by_value = settings.by_value;
     node.storage = storage.clone();
     node.stored_as = stored_as;
     node.image = spec.cloned();
@@ -3770,7 +3788,7 @@ fn stable_repr(value: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
 /// result (or the `cache_size` last used) is kept in memory, and with `persist` every
 /// result is kept in a database, for which the `version` is needed.
 #[pyfunction]
-#[pyo3(signature = (*, browser=false, cache=false, cache_size=None, persist=None, version=None, confirm=false, lazy=false, worker=None, disable=false, pure=true))]
+#[pyo3(signature = (*, browser=false, cache=false, cache_size=None, persist=None, version=None, confirm=false, lazy=false, worker=None, disable=false, pure=true, tracked_by="inputs"))]
 #[allow(clippy::too_many_arguments)]
 fn node(
     browser: bool,
@@ -3783,7 +3801,17 @@ fn node(
     worker: Option<String>,
     disable: bool,
     pure: bool,
+    tracked_by: &str,
 ) -> PyResult<NodeDecorator> {
+    let by_value = match tracked_by {
+        "inputs" => false,
+        "value" => true,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "tracked_by is \"inputs\" or \"value\", not {other:?}"
+            )));
+        }
+    };
     if let Some(name) = &worker {
         if name.trim().is_empty() {
             return Err(PyValueError::new_err(
@@ -3832,6 +3860,7 @@ fn node(
         lazy,
         disable,
         pure,
+        by_value,
         storage,
     })
 }

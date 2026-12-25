@@ -14,9 +14,12 @@ Choose "Reload automatically" in the session settings (⚙) and save this file:
 3. A comment or a docstring changed is not a change of a node's code.
 4. `squares` is kept in memory, also over reloads: it is computed again (a second
    later) only when its own code changes.
+5. `functions` is tracked by value: it looks at this file again on every change, but
+   the slow `described` only runs when a function was added, removed or renamed.
 """
 
 import datetime
+import re
 import time
 
 import plexure
@@ -31,6 +34,19 @@ def lines() -> int:
 def squares(n: int = 100) -> list:
     time.sleep(1)
     return [i * i for i in range(n)]
+
+
+@plexure.node(tracked_by="value")
+def functions() -> list:
+    text = plexure.track_file(__file__).read_text()
+    return re.findall(r"^def (\w+)", text, re.MULTILINE)
+
+
+@plexure.node(cache=True)
+@plexure.bind(names=functions)
+def described(names: list) -> str:
+    time.sleep(1)
+    return f"{len(names)} functions, the longest name is {max(names, key=len)}"
 
 
 @plexure.node(pure=False)

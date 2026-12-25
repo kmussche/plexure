@@ -249,6 +249,15 @@ pub enum Request {
 /// [`crate::FileStamps`]. `None` where there was nothing.
 pub type Files = BTreeMap<String, Option<String>>;
 
+/// What tells a result apart from others: two of the same digest are the same.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Digest {
+    Of(String),
+    /// Why there is none: the result counts as one there never was.
+    None(String),
+}
+
 /// What a successful run returned.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Output {
@@ -284,6 +293,9 @@ pub struct Output {
     /// name of an enum member...); none if it chooses none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<String>,
+    /// Of a node tracked by value, what tells the result apart from others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<Box<Digest>>,
     /// The files it was computed from: those the run read, to which the engine
     /// adds those of the results it took.
     #[serde(default, skip_serializing_if = "Files::is_empty")]

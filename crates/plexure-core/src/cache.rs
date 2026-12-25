@@ -57,14 +57,17 @@ impl Value {
 }
 
 /// What a result is stored by: the values of the parameters upstream of its node
-/// which can be given one (the others always have their Python default), and what
-/// was in the database where it is computed from that.
+/// which can be given one (the others always have their Python default), what was
+/// in the database where it is computed from that, and digests of the results of
+/// nodes upstream which are tracked by value, instead of the parameters which only
+/// these take.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Key {
     pub params: Vec<(ParamKey, Value)>,
     /// A digest of the stored results of each node in [`Graph::history_set`], and
     /// of the tables of metadata in [`Graph::table_set`]; the stamps of the
-    /// files which parameters upstream name.
+    /// files which parameters upstream name; the digests of the results of
+    /// [`Graph::key_values`].
     pub data: Vec<(TrackedData, String)>,
 }
 
@@ -77,6 +80,11 @@ pub enum TrackedData {
     Table { table: MetadataId, all: bool },
     /// The file a parameter of a path names.
     File(ParamKey),
+    /// The result of a node tracked by value, see [`Graph::key_values`].
+    Value {
+        node: NodeId,
+        tag: u64,
+    },
 }
 
 impl Key {
@@ -88,7 +96,7 @@ impl Key {
         text: impl Fn(ParamKey) -> Option<String>,
     ) -> Option<Self> {
         graph
-            .parameter_set(node)
+            .key_parameters(node)
             .iter()
             .copied()
             .filter_map(|param| Some((param, graph.parameter_kind(param)?)))
@@ -112,7 +120,7 @@ impl Key {
                 .is_some_and(|kind| text(param).and_then(|t| Value::of(kind, &t)).is_none())
         };
         graph
-            .parameter_set(node)
+            .key_parameters(node)
             .iter()
             .copied()
             .filter(missing)

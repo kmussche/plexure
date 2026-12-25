@@ -178,7 +178,9 @@ def _array(value, spec: dict | None, compress: bool):
     return "npy", write
 
 
-def _picture(value, compress: bool):
+def _plain_picture(value) -> tuple:
+    """A copy of a PIL image which has only what is stored of it, and what is said
+    about it beside its pixels."""
     from PIL import Image
 
     if getattr(value, "n_frames", 1) > 1:
@@ -204,6 +206,11 @@ def _picture(value, compress: bool):
             about["transparency"] = ["tuple", list(transparency)]
         else:
             raise Unstorable("the transparency of the image cannot be stored")
+    return image, about
+
+
+def _picture(value, compress: bool):
+    image, about = _plain_picture(value)
 
     def write(file) -> None:
         image.save(
@@ -283,8 +290,7 @@ class _Encoder:
         if numpy is not None and isinstance(value, numpy.generic):
             return self.scalar(value)
         if _is_array(value):
-            _check_array(value)
-            return self.file("array", *_array(value, self.spec, self.compress))
+            return self.array(value)
         if _is_frame(value):
             # Read back with Polars: what is in a structure has no annotation
             # which says which library it is of.
@@ -292,10 +298,20 @@ class _Encoder:
                 raise Unstorable(
                     f"a {_name(value)} inside another value cannot be stored"
                 )
-            return self.file("frame", *_frame(value))
+            return self.frame(value)
         if _is_picture(value):
-            return self.file("picture", *_picture(value, self.compress))
+            return self.picture(value)
         return self.container(value, depth)
+
+    def array(self, value: Any) -> dict:
+        _check_array(value)
+        return self.file("array", *_array(value, self.spec, self.compress))
+
+    def frame(self, value: Any) -> dict:
+        return self.file("frame", *_frame(value))
+
+    def picture(self, value: Any) -> dict:
+        return self.file("picture", *_picture(value, self.compress))
 
     def enum(self, value: enum.Enum, depth: int) -> dict:
         cls = type(value)

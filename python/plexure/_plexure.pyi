@@ -117,6 +117,7 @@ def node(
     worker: str | None = None,
     disable: bool = False,
     pure: bool = True,
+    tracked_by: Literal["inputs", "value"] = "inputs",
 ) -> _NodeDecorator:
     """Turn a function into a node of the global compute graph.
 
@@ -157,6 +158,14 @@ def node(
     A node is taken to return the same for the same inputs. With ``pure=False``
     (it asks a server, reads the clock, draws random numbers without a seed)
     nothing of it, or of what takes from it, is kept over a reload.
+
+    ``tracked_by`` says when kept results of the nodes downstream still hold: by
+    default (``"inputs"``) as long as what this node is computed from is the same;
+    with ``"value"`` as long as it returns the same, whatever it was computed from.
+    That is for a node which often comes to the same result, such as one which loads
+    a file or asks a server (also with ``pure=False``). It has to return what
+    ``persist`` can store, or an enum or ``Literal``. Only nodes with ``cache`` or
+    ``persist`` have kept results.
     """
 
 class _Query:

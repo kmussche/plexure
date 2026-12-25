@@ -19,8 +19,8 @@ use crate::graph::{
 };
 use crate::history::{Outcome, RunContext, RunParam};
 use crate::protocol::{
-    AnnotationForm, Arg, Displayed, Failure, Files, Output, ParamArg, Request, RunId, StoreTo,
-    Written,
+    AnnotationForm, Arg, Digest, Displayed, Failure, Files, Output, ParamArg, Request, RunId,
+    StoreTo, Written,
 };
 use crate::table::is_dataframe;
 
@@ -2597,7 +2597,11 @@ impl Engine {
     /// decides what it is given.
     fn taken_files(&self, context: ContextId, node: NodeId) -> Files {
         let mut files = Files::new();
-        let mut take = |context, from| {
+        let mut take = |context, from: NodeId| {
+            // Only what it returned counts.
+            if self.graph.nodes()[from.0].by_value {
+                return;
+            }
             let state = self.instances.state_in(context, from);
             for (path, stamp) in files_of(state) {
                 files.entry(path.clone()).or_insert_with(|| stamp.clone());
@@ -2779,6 +2783,12 @@ impl Engine {
                 _ => complete = false,
             }
         }
+        for ((node, tag), digest) in match self.values_taken(context, node) {
+            Ok(found) => found,
+            Err(awaited) => return (Resolved::Awaiting(awaited), None),
+        } {
+            key.data.push((TrackedData::Value { node, tag }, digest));
+        }
         // What a `confirm` node does is not done again because a file changed.
         if self.graph.node(node).is_some_and(|n| !n.confirm) {
             for &(param, _) in &key.params {
@@ -2841,6 +2851,90 @@ impl Engine {
         }
     }
 
+    /// Why what is downstream of `node`, if it is tracked by value, is computed
+    /// again whatever `output` it has.
+    fn uncompared(&self, node: NodeId, output: &Output) -> Option<String> {
+        if !self.graph.node(node)?.by_value {
+            return None;
+        }
+        let why = match output.digest.as_deref() {
+            Some(Digest::Of(_)) => return None,
+            Some(Digest::None(why)) => why.as_str(),
+            None => "it has no digest",
+        };
+        Some(format!("the result counts as a new value: {why}"))
+    }
+
+    /// The digests of the results tracked by value which those of `node` are found
+    /// by in `context` ([`Graph::key_values`]); the node of one which is not there
+    /// yet otherwise.
+    fn values_taken(&self, context: ContextId, node: NodeId) -> Result<Values, NodeId> {
+        self.values_under(context, node, &mut HashMap::new())
+    }
+
+    fn values_under(
+        &self,
+        context: ContextId,
+        node: NodeId,
+        found: &mut HashMap<(ContextId, NodeId), Values>,
+    ) -> Result<Values, NodeId> {
+        let graph = self.chosen.graph(context);
+        let Some(&(first, _)) = graph.key_values(node).first() else {
+            return Ok(Values::new());
+        };
+        if let Some(values) = found.get(&(context, node)) {
+            return Ok(values.clone());
+        }
+        let mut values = Values::new();
+        for edge in graph.incoming(Vertex::Node(node)) {
+            let (true, Some(from), Some(input)) =
+                (edge.kind.carries_result(), edge.from.node(), edge.input)
+            else {
+                continue;
+            };
+            let input = &graph.nodes()[node.0].inputs[input];
+            // What an input overriding parameters takes is of a hidden context.
+            let source = match overrides_of(input).filter(|_| edge.kind == EdgeKind::Override) {
+                None => context,
+                Some(overrides) => match self.contexts.hidden(context, &overrides) {
+                    Some(hidden) => hidden,
+                    // Made once the node is needed. Which values it has a part
+                    // in is only known there, as it may choose other branches.
+                    None => return Err(first),
+                },
+            };
+            if self.graph.nodes()[from.0].by_value {
+                let NodeState::Done { run, output, .. } = self.instances.state_in(source, from)
+                else {
+                    return Err(from);
+                };
+                let tag = graph.tag_through(input, 0);
+                values.insert((from, tag), digest_of(*run, output));
+                continue;
+            }
+            // While it is settled, what it is found by is known; the states of what
+            // others compute are only followed.
+            let settled = self.owns_in(source, from) && self.is_settled(source, from);
+            let instance = self.instances.instance_in(source, from);
+            let taken = match instance.filter(|_| settled) {
+                Some(instance) => {
+                    let data = instance.key.data.iter();
+                    data.filter_map(|(of, digest)| match *of {
+                        TrackedData::Value { node, tag } => Some(((node, tag), digest.clone())),
+                        _ => None,
+                    })
+                    .collect()
+                }
+                None => self.values_under(source, from, found)?,
+            };
+            for ((node, tag), digest) in taken {
+                values.insert((node, graph.tag_through(input, tag)), digest);
+            }
+        }
+        found.insert((context, node), values.clone());
+        Ok(values)
+    }
+
     /// `node` and everything depending on it in `context`.
     fn with_downstream(&self, context: ContextId, node: NodeId) -> BTreeSet<NodeId> {
         let mut nodes = self.chosen.graph(context).downstream_nodes(node);
@@ -2863,9 +2957,12 @@ impl Engine {
             return;
         }
         let nodes = self.with_downstream(context, node);
+        // What is only downstream of nodes tracked by value may have a result for
+        // the values these come to.
+        let again = self.chosen.graph(context).downstream_to_values(node);
         // A browser keeps the counts of the server.
         if self.place != Place::Browser {
-            for &node in &nodes {
+            for &node in &again {
                 *self.flushes.recomputed.entry(node).or_default() += 1;
             }
         }
@@ -2885,7 +2982,7 @@ impl Engine {
             self.instances.state_in(context, node),
             NodeState::Done { .. } | NodeState::Running { .. } | NodeState::Failed { .. }
         );
-        let dropped = self.redo(context, &owned);
+        let dropped = self.redo(context, &owned.intersection(&again).copied().collect());
         // The others resolving it to the same instance, with what they have
         // downstream of it.
         let mut found = vec![(context, owned)];
@@ -3007,7 +3104,7 @@ impl Engine {
         let drawn = output.figures || self.demand.has_figures_of(run);
         let outdated = reread || (drawn && active.dark != self.dark);
         if !active.stale {
-            if let Some(warning) = warning {
+            if let Some(warning) = warning.or_else(|| self.uncompared(active.node, &output)) {
                 self.warnings.insert(active.node, warning);
             }
             let state = if outdated {
@@ -3431,7 +3528,9 @@ impl Engine {
         // What is stored needs nothing upstream, which decides what lazy nodes
         // are needed (in a context other than the main one, all are).
         let lookup = match self.computes_all(context) {
-            true => graph.has_lazy().then(|| vec![true; self.instances.len()]),
+            // Once the values are there, so may be what is found by them.
+            true => (graph.has_lazy() || graph.nodes().iter().any(|n| n.by_value))
+                .then(|| vec![true; self.instances.len()]),
             false => Some(self.wanted_upstream(context, &graph)),
         };
         if let Some(lookup) = lookup {
@@ -3639,7 +3738,8 @@ impl Engine {
         if let Some(entry) = self.memory.get(id, key, self.dark)
             && self.stamps.hold(&entry.output.files)
         {
-            if let Some(warning) = entry.warning {
+            let warning = entry.warning;
+            if let Some(warning) = warning.or_else(|| self.uncompared(id, &entry.output)) {
                 self.warnings.insert(id, warning);
             }
             self.found(context, id, key);
@@ -4435,6 +4535,19 @@ fn stays(id: NodeId, state: &NodeState) -> bool {
         state,
         NodeState::Running { .. } | NodeState::Done { .. } | NodeState::Failed { .. }
     ) || *state == (NodeState::Cancelled { node: id })
+}
+
+/// Digests of results by the nodes tracked by value which they are of, with the
+/// tags of [`Graph::key_values`].
+type Values = BTreeMap<(NodeId, u64), String>;
+
+/// What tells the result of `run` apart from others.
+fn digest_of(run: RunId, output: &Output) -> String {
+    match output.digest.as_deref() {
+        Some(Digest::Of(digest)) => digest.clone(),
+        // One which cannot be compared is like no other.
+        Some(Digest::None(_)) | None => format!("{}{run}", database::UNIQUE),
+    }
 }
 
 /// The files what a node came to was computed from.

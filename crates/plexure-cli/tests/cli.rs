@@ -813,6 +813,63 @@ fn a_file_a_node_says_it_reads_is_part_of_what_its_results_depend_on() {
 }
 
 #[test]
+fn what_follows_a_node_tracked_by_value_is_kept_while_that_returns_the_same() {
+    const SOURCE: &str = "import pathlib\nimport plexure\n\nHERE = pathlib.Path(__file__).parent\n\n\
+        def note(name):\n    with open(HERE / 'calls', 'a') as file:\n        \
+        file.write(name + ' ')\n\n\
+        @plexure.node(tracked_by='value', pure=False)\ndef load() -> dict:\n    note('load')\n    \
+        text = plexure.track_file(HERE / 'data').read_text()\n    \
+        return {'words': text.split()}\n\n\
+        @plexure.node(cache=True)\n@plexure.bind(data=load)\ndef cached(data: dict) -> str:\n    \
+        note('cached')\n    return ' '.join(data['words'])\n\n\
+        @plexure.node(persist=True, version='auto')\n@plexure.bind(data=load)\n\
+        def stored(data: dict) -> int:\n    note('stored')\n    return len(data['words'])\n";
+    let path = script(SOURCE);
+    let data = path.with_file_name("data");
+    std::fs::write(&data, "a b").unwrap();
+    let database = path.with_file_name("results.sqlite3");
+    let open = || Session::new(source(path.clone()).with_database(Some(database.clone())));
+    let count = |name: &str| {
+        let calls = std::fs::read_to_string(path.with_file_name("calls")).unwrap_or_default();
+        calls.split_whitespace().filter(|c| *c == name).count()
+    };
+    let counts = || [count("load"), count("cached"), count("stored")];
+    // Until `load` has run so often and the others have a result again.
+    let wait = |session: &Session, loads: usize, text: &str| {
+        let words = text.split(' ').count().to_string();
+        wait_until(session, |s| {
+            let is = |name, text: &str| matches!(node(s, name), NodeState::Done { output, .. } if output.text == text);
+            count("load") == loads && is("cached", text) && is("stored", &words)
+        });
+    };
+    let session = open();
+    session.wait_loaded();
+    wait(&session, 1, "a b");
+    // The file is another, what is made of it the same.
+    std::fs::write(&data, "a    b\n").unwrap();
+    wait(&session, 2, "a b");
+    assert_eq!(counts(), [2, 1, 1]);
+    std::fs::write(&data, "a b c").unwrap();
+    wait(&session, 3, "a b c");
+    assert_eq!(counts(), [3, 2, 2]);
+    // So is what other code makes of it.
+    let changed = SOURCE.replace("text.split()", "list(text.split())");
+    assert_ne!(changed, SOURCE);
+    std::fs::write(&path, changed).unwrap();
+    session.reload();
+    session.wait_loaded();
+    wait(&session, 4, "a b c");
+    assert_eq!(counts(), [4, 2, 2]);
+    session.close();
+    // After a restart, what is stored is found once the value is there.
+    let session = open();
+    session.wait_loaded();
+    wait(&session, 5, "a b c");
+    assert_eq!(counts(), [5, 3, 2]);
+    session.close();
+}
+
+#[test]
 fn cached_results_of_unchanged_code_are_kept_over_a_reload() {
     const SOURCE: &str = "import pathlib\nimport plexure\n\nOFFSET = 0\n\n\
         def note(name):\n    with open(pathlib.Path(__file__).with_name('calls'), 'a') as file:\n        \

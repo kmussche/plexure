@@ -30,12 +30,12 @@ impl Carried {
 /// by name and type, nodes and tables by name.
 fn translated(old: &Graph, new: &Graph, node: NodeId, key: &Key) -> Option<Key> {
     let identities: HashMap<_, ParamKey> = new
-        .parameter_set(node)
+        .key_parameters(node)
         .iter()
         .map(|&param| (new.parameter_identity(param), param))
         .collect();
     // Two which are called the same cannot be told apart.
-    if identities.len() != new.parameter_set(node).len() {
+    if identities.len() != new.key_parameters(node).len() {
         return None;
     }
     let param = |param| identities.get(&old.parameter_identity(param)).copied();
@@ -56,6 +56,10 @@ fn translated(old: &Graph, new: &Graph, node: NodeId, key: &Key) -> Option<Key> 
             let source = match *source {
                 TrackedData::Query(node) => TrackedData::Query(node_of(node)?),
                 TrackedData::File(of) => TrackedData::File(param(of)?),
+                TrackedData::Value { node, tag } => TrackedData::Value {
+                    node: node_of(node)?,
+                    tag,
+                },
                 TrackedData::Table { table, all } => {
                     let name = &old.table(table)?.name;
                     let table = new.metadata().iter().find(|t| &t.name == name)?.id;

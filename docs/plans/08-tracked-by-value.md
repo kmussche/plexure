@@ -38,3 +38,17 @@ property tests. Session: touched file, reload, `pure=False`, `persist`. Pytest: 
 
 ## Docs
 Specification, guide, whitepaper, `AGENTS.md`, `examples/reloading.py`.
+
+## Done
+- As planned, but the digest of a stored result is not in the database: it is made again
+  when the result is read. So a stored result of such a node has to be loaded before what
+  is downstream is found. In return, saying `tracked_by="value"` of a node keeps what is
+  stored of it, and a stored digest cannot disagree with the result. The digest of a type
+  is therefore the same before and after storing (tested for each).
+- `TrackedData::Value` has a tag beside the node, which tells apart the same node taken
+  through `override` with other values.
+- The digests of a node are put together from those of its inputs, not by walking up to
+  the nodes themselves, as the hidden contexts of overrides do not last.
+- A result which has no digest is unique to its run; what follows from it is not stored in
+  the database.
+- The settling property tests now also check that every result fits what its inputs have.

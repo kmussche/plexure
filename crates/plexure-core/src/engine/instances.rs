@@ -59,6 +59,9 @@ pub(super) enum Resolved {
     /// node chooses, which is not there yet: what it is computed with is not
     /// known. What decides is what the same context resolves that node to.
     Deciding(NodeId),
+    /// Its results are found by that of this node, which is tracked by value and
+    /// is not there yet.
+    Awaiting(NodeId),
 }
 
 impl Resolved {
@@ -204,7 +207,7 @@ impl Instances {
     pub(super) fn instance_in(&self, context: ContextId, node: NodeId) -> Option<&Instance> {
         match self.resolved_in(context, node)? {
             Resolved::Is(instance) => Some(instance),
-            Resolved::Missing(_) | Resolved::Deciding(_) => None,
+            Resolved::Missing(_) | Resolved::Deciding(_) | Resolved::Awaiting(_) => None,
         }
     }
 
@@ -260,7 +263,7 @@ impl Instances {
                 true => None,
                 false => self.states.remove(&old).map(|s| s.state),
             },
-            Resolved::Missing(_) | Resolved::Deciding(_) => {
+            Resolved::Missing(_) | Resolved::Deciding(_) | Resolved::Awaiting(_) => {
                 let resolution = self.contexts.get_mut(&context).expect("the context");
                 resolution.own.remove(&node)
             }
@@ -273,7 +276,7 @@ impl Instances {
                     None
                 }
             },
-            Resolved::Missing(_) | Resolved::Deciding(_) => {
+            Resolved::Missing(_) | Resolved::Deciding(_) | Resolved::Awaiting(_) => {
                 let resolution = self.contexts.get_mut(&context).expect("the context");
                 resolution.own.insert(node, state);
                 None
@@ -300,7 +303,7 @@ impl Instances {
                 true => None,
                 false => self.states.remove(&old).map(|s| s.state),
             },
-            Resolved::Missing(_) | Resolved::Deciding(_) => {
+            Resolved::Missing(_) | Resolved::Deciding(_) | Resolved::Awaiting(_) => {
                 let resolution = self.contexts.get_mut(&context).expect("the context");
                 resolution.own.remove(&node)
             }
@@ -312,7 +315,9 @@ impl Instances {
         let resolution = self.contexts.get(&context)?;
         let state = match resolution.nodes.get(node.0)? {
             Resolved::Is(instance) => self.states.get(instance).map(|s| &s.state),
-            Resolved::Missing(_) | Resolved::Deciding(_) => resolution.own.get(&node),
+            Resolved::Missing(_) | Resolved::Deciding(_) | Resolved::Awaiting(_) => {
+                resolution.own.get(&node)
+            }
         };
         Some(state.unwrap_or(&WAITING))
     }
@@ -352,7 +357,9 @@ impl Instances {
                 let instance = instance.clone();
                 &mut self.states.entry(instance).or_default().state
             }
-            Resolved::Missing(_) | Resolved::Deciding(_) => resolution.own.entry(node).or_default(),
+            Resolved::Missing(_) | Resolved::Deciding(_) | Resolved::Awaiting(_) => {
+                resolution.own.entry(node).or_default()
+            }
         }
     }
 
@@ -390,7 +397,9 @@ impl Instances {
         };
         let taken = match resolution.nodes.get(node.0) {
             Some(Resolved::Is(instance)) => self.states.remove(instance).map(|s| s.state),
-            Some(Resolved::Missing(_) | Resolved::Deciding(_)) => resolution.own.remove(&node),
+            Some(Resolved::Missing(_) | Resolved::Deciding(_) | Resolved::Awaiting(_)) => {
+                resolution.own.remove(&node)
+            }
             None => None,
         };
         match taken {
@@ -441,7 +450,7 @@ impl Instances {
                 Resolved::Is(instance) => {
                     self.states.get(instance).is_some_and(|s| shown(&s.state))
                 }
-                Resolved::Missing(_) | Resolved::Deciding(_) => false,
+                Resolved::Missing(_) | Resolved::Deciding(_) | Resolved::Awaiting(_) => false,
             }) || resolution.own.values().any(shown)
         })
     }

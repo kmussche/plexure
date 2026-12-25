@@ -895,6 +895,40 @@ def now() -> float:
 A node which writes the file it takes or names is computed a few times and then left alone, with a
 warning. Automatic jobs do not start over when a file changes.
 
+### Tracking a node by its value
+
+Usually kept results are found by all that is upstream: another parameter, file or code
+there, and they are computed again, even if a node on the way returns just what it did
+before. Say `@node(tracked_by="value")` of that node, and what is downstream of it is found
+by what it **returns**:
+
+```python
+from plexure import bind, node, track_file
+
+@node(tracked_by="value")
+def words() -> list:
+    return track_file(__file__).read_text().split()
+
+@node(cache=True)
+@bind(words=words)
+def longest(words: list) -> str:
+    return max(words, key=len)
+```
+
+Another space in the file runs `words` again, but not `longest`.
+
+- Use it where a node often comes to the same: loading a file, asking a server (also with
+  `pure=False`: it then runs on each reload, and slow nodes after it are still kept),
+  picking a few columns of a table.
+- It is about the nodes downstream with `cache` or `persist`, however far; others have
+  nothing kept and run again.
+- They have to wait for the value, also after a restart. If the node is slow itself, give it
+  `cache` or `persist` too.
+- It works for what `persist` can store, enums and `Literal`s. Comparing is exact: a
+  number which differs in the last digit is another value, so round where that is
+  noise. For large results it takes a moment.
+- 🔄 "Recompute" of the node computes what follows only if the value is another.
+
 ### Cache and database
 
 A node's result is kept until a parameter it depends on changes. With `@node(cache=True)` every result is kept in memory, by the values of all
@@ -930,7 +964,8 @@ def expensive(n: int = 1000) -> int:
   containers of them, pydantic models, NumPy arrays, data frames and PIL images, up to
   256 MiB a result. Anything else (a figure, a model of a library, an open connection) is
   computed again, as are the results of nodes with `worker=`, `confirm=True` or
-  `pure=False`, and of what takes from the last two. Failures are not kept.
+  `pure=False`, and of what takes from the last two (but see "Tracking a node by its
+  value"). Failures are not kept.
 - The "…" menu of such a node's row says whether the result was "computed" or came from
   the "cache" or the "database". Its 🔄 "Recompute" computes the node and everything
   downstream of it again, replacing what is kept; 🗑 "Clear stored results" removes all
@@ -949,7 +984,8 @@ For the database:
   (see "What a result depends on") does not. All versions of the code are in one table,
   with the version as a column; 🗑 "Outdated" in "View" > "Database" or
   `plexure database prune TABLE` deletes the rows of other versions. A node with
-  `pure=False` upstream keeps nothing.
+  `pure=False` upstream keeps nothing, unless a node between them has
+  `tracked_by="value"` (or it has itself).
 - Explicit parameters upstream need names, different from each other. Browser nodes
   cannot use it.
 - The database is `--database FILE` of `plexure ui|web`, else `$PLEXURE_DATABASE`, else a
