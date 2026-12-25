@@ -28,6 +28,17 @@ let
     ]
     ++ gstreamer.pythonPackages ps
   );
+  # A test of `fastmcp` fails in nixpkgs of 2026-12-24, and it is not in the binary
+  # cache for that; to be removed when `pkgs.mcp-nixos` builds again.
+  mcp-nixos = pkgs.mcp-nixos.override {
+    python3Packages = pkgs.python3Packages.overrideScope (
+      _: prev: {
+        fastmcp = prev.fastmcp.overridePythonAttrs (old: {
+          disabledTests = (old.disabledTests or [ ]) ++ [ "test_storage_data_structure" ];
+        });
+      }
+    );
+  };
   interactive-check = (
     pkgs.writeShellScriptBin "interactive-check" ''
       nix run .#checks.x86_64-linux.\$1.driverInteractive
