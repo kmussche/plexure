@@ -186,7 +186,7 @@ impl RunStatistics {
                 interrupted: counts.interrupted,
                 lost: counts.lost,
                 last: counts.times.last().copied(),
-                mean: (n > 0).then(|| total / n as f64),
+                mean: (n > 0).then_some(total / n as f64),
                 median,
                 min: sorted.first().copied(),
                 max: sorted.last().copied(),

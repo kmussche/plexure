@@ -345,7 +345,7 @@ impl Model {
                 weights += s.weight;
             }
         }
-        (weights > 0.0).then(|| sum / weights)
+        (weights > 0.0).then_some(sum / weights)
     }
 
     fn sweep(&mut self, down: bool) {
