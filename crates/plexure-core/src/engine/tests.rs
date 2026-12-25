@@ -77,6 +77,7 @@ fn failure() -> Failure {
     Failure {
         message: "boom".into(),
         details: "trace".into(),
+        ..Default::default()
     }
 }
 
@@ -889,6 +890,8 @@ struct Fake(Arc<Mutex<FakeState>>);
 #[derive(Debug, Default)]
 struct FakeState {
     rows: Vec<(String, Vec<Cell>, Stored)>,
+    /// Of the rows of tables which have them, by table name and row.
+    files: BTreeMap<(String, String), Files>,
     /// Results whose files were to be removed.
     discarded: Vec<Stored>,
     loads: usize,
@@ -946,16 +949,27 @@ impl Results for Fake {
         Ok(())
     }
 
-    fn load(&mut self, table: &Table, row: &[Cell]) -> Result<Option<Stored>, String> {
+    fn load(&mut self, table: &Table, row: &[Cell]) -> Result<Option<(Stored, Files)>, String> {
         self.0.lock().unwrap().loads += 1;
         let state = self.check()?;
         let mut rows = state.rows.iter();
         let found = rows.find(|(name, r, _)| *name == table.name && r == row);
-        Ok(found.map(|(.., result)| result.clone()))
+        let files = state.files.get(&(table.name.clone(), format!("{row:?}")));
+        Ok(found.map(|(.., result)| (result.clone(), files.cloned().unwrap_or_default())))
     }
 
-    fn save(&mut self, table: &Table, row: &[Cell], result: &Stored) -> Result<(), String> {
+    fn save(
+        &mut self,
+        table: &Table,
+        row: &[Cell],
+        result: &Stored,
+        files: &Files,
+    ) -> Result<(), String> {
         let mut state = self.check()?;
+        if table.files {
+            let at = (table.name.clone(), format!("{row:?}"));
+            state.files.insert(at, files.clone());
+        }
         state
             .rows
             .retain(|(name, r, _)| *name != table.name || r != row);
@@ -1863,6 +1877,7 @@ fn runs_which_end_say_what_they_were_of() {
         Failure {
             message: "no".into(),
             details: String::new(),
+            ..Default::default()
         },
     );
     let ended = e.take_ended();
@@ -3287,6 +3302,7 @@ fn a_branch_of_an_unused_parameter_gives_nothing_too() {
 
 mod contexts;
 mod disabled;
+mod files;
 mod overrides;
 mod parameters;
 mod queue;

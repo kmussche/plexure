@@ -803,7 +803,7 @@ mod tests {
     use crate::graph::{
         Annotate, GraphBuilder, Input, Metadata, ParamId, ParamKey, Region, ShapeKind,
     };
-    use crate::protocol::{Arg, Output, Request};
+    use crate::protocol::{Arg, Files, Output, Request};
     use crate::shapes::Shape;
     use crate::{Engine, Place};
     use std::sync::{Arc, Mutex};
@@ -833,10 +833,20 @@ mod tests {
             self.0.lock().unwrap().drafts.clear();
             Ok(())
         }
-        fn load(&mut self, _: &database::Table, _: &[Cell]) -> Result<Option<Stored>, String> {
+        fn load(
+            &mut self,
+            _: &database::Table,
+            _: &[Cell],
+        ) -> Result<Option<(Stored, Files)>, String> {
             Ok(None)
         }
-        fn save(&mut self, _: &database::Table, _: &[Cell], _: &Stored) -> Result<(), String> {
+        fn save(
+            &mut self,
+            _: &database::Table,
+            _: &[Cell],
+            _: &Stored,
+            _: &Files,
+        ) -> Result<(), String> {
             Ok(())
         }
         fn discard(&mut self, _: &database::Table, _: &Stored) {}

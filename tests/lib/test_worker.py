@@ -3622,3 +3622,54 @@ def test_a_result_of_the_worker_before_is_adopted(start):
     send(new, op="adopt", run=3, node=0, data="not a value")
     event = receive(new)
     assert (event["event"], event["run"]) == ("not_adopted", 3), event
+
+
+TRACKS = """
+import pathlib
+import threading
+import plexure
+from plexure import node
+
+HERE = pathlib.Path(__file__).parent
+
+@node()
+def reads() -> str:
+    plexure.track_file(HERE / "missing")
+    plexure.track_file(HERE)
+    path = plexure.track_file(str(HERE / "data"))
+    text = path.read_text()
+    path.write_text(text + "more")
+    # What it was when it was first read.
+    plexure.track_file(path)
+    return text
+
+@node()
+def breaks() -> str:
+    return plexure.track_file(HERE / "missing").read_text()
+
+@node()
+def none() -> int:
+    thread = threading.Thread(target=plexure.track_file, args=[HERE / "data"])
+    thread.start()
+    thread.join()
+    return 1
+"""
+
+
+def test_a_run_says_which_files_it_read(start):
+    worker, loaded = start(TRACKS)
+    here = Path(loaded["sources"][0]).parent
+    data = here / "data"
+    data.write_text("text")
+    before = data.stat()
+    folder = here.stat()
+    assert run(worker, 0, 1)["files"] == {
+        str(here / "missing"): None,
+        str(here): f"dir:{folder.st_mtime_ns}",
+        str(data): f"{before.st_mtime_ns}:4",
+    }
+    send(worker, op="run", run=2, node=1, args=[])
+    event = receive(worker)
+    assert event["event"] == "failed"
+    assert event["failure"]["files"] == {str(here / "missing"): None}
+    assert "files" not in run(worker, 2, 3)

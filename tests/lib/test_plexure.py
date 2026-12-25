@@ -13,18 +13,8 @@ def test_version():
     assert isinstance(plexure.version(), str)
 
 
-def test_a_file_is_a_parameter_named_after_it():
-    plexure.clear_graph()
-    data = plexure.file("data/table.csv")
-
-    @plexure.node()
-    @plexure.bind(path=data)
-    def read(path: pathlib.Path) -> str:
-        return path.read_text()
-
-    (parameter,) = plexure.graph()["parameters"]
-    assert parameter["name"] == "data/table.csv"
-    assert parameter["ty"] == "pathlib.Path"
+def test_track_file_returns_the_path_outside_a_node():
+    assert plexure.track_file("data/table.csv") == pathlib.Path("data/table.csv")
 
 
 def test_pure_is_noted_and_cannot_be_persisted():

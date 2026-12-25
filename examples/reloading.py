@@ -1,7 +1,7 @@
 """What is computed again, and when.
 
 A node's result is taken to follow from what the node takes. Say so where it
-does not: `plexure.file` binds a file a node reads, and `pure=False` marks a
+does not: `plexure.track_file` names a file a node reads, and `pure=False` marks a
 node which would return something else another time.
 
     plexure web examples/reloading.py
@@ -17,18 +17,14 @@ Choose "Reload automatically" in the session settings (⚙) and save this file:
 """
 
 import datetime
-import pathlib
 import time
 
 import plexure
 
-source = plexure.file(__file__)
-
 
 @plexure.node()
-@plexure.bind(path=source)
-def lines(path: pathlib.Path) -> int:
-    return len(path.read_text().splitlines())
+def lines() -> int:
+    return len(plexure.track_file(__file__).read_text().splitlines())
 
 
 @plexure.node(cache=True)

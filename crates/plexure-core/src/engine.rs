@@ -9,7 +9,7 @@
 //! the outcomes, so it needs no Python, threads or clock.
 
 use crate::FIRST_SESSION_CONTEXT;
-use crate::cache::DataSource;
+use crate::cache::TrackedData;
 use crate::cache::{Entry, Key};
 use crate::database::{self, Database};
 use crate::graph::Query;
@@ -19,7 +19,8 @@ use crate::graph::{
 };
 use crate::history::{Outcome, RunContext, RunParam};
 use crate::protocol::{
-    AnnotationForm, Arg, Displayed, Failure, Output, ParamArg, Request, RunId, StoreTo, Written,
+    AnnotationForm, Arg, Displayed, Failure, Files, Output, ParamArg, Request, RunId, StoreTo,
+    Written,
 };
 use crate::table::is_dataframe;
 
@@ -47,7 +48,7 @@ use crate::value::{Kind, Limits};
 use chosen::{Choice, Chosen};
 use contexts::{Context, Contexts, Overrides};
 pub use carry::Carried;
-pub use stamps::FileStamps;
+pub use stamps::{DIRECTORY, FileStamps};
 pub use contexts::{FIRST_HIDDEN_CONTEXT, Priority};
 use demand::Demand;
 pub use instances::{ContextId, ROOT};
@@ -1171,7 +1172,9 @@ impl Engine {
             .filter(|&id| {
                 let (_, key) = self.identify(context, id);
                 key.is_some_and(|key| {
-                    !self.memory.is_fresh(id, &key) && self.memory.peek(id, &key, self.dark)
+                    !self.memory.is_fresh(id, &key)
+                        && (self.memory.peek(id, &key, self.dark))
+                            .is_some_and(|entry| self.stamps.hold(&entry.output.files))
                 })
             })
             .collect()
@@ -2582,8 +2585,73 @@ impl Engine {
         self.stamps.set_source(stamps);
     }
 
-    /// Looks at the files parameters name again, and computes what takes one
-    /// which changed. Says whether any did.
+    /// Takes from the states of the server's nodes what their files are like, as
+    /// a [`Place::Browser`] engine does not see them.
+    pub fn follow_files(&mut self, states: &[NodeState]) {
+        let files = states.iter().flat_map(files_of);
+        self.stamps
+            .follow(files.map(|(p, s)| (p.clone(), s.clone())).collect());
+    }
+
+    /// The files of the results `node` takes in `context`, also of one which
+    /// decides what it is given.
+    fn taken_files(&self, context: ContextId, node: NodeId) -> Files {
+        let mut files = Files::new();
+        let mut take = |context, from| {
+            let state = self.instances.state_in(context, from);
+            for (path, stamp) in files_of(state) {
+                files.entry(path.clone()).or_insert_with(|| stamp.clone());
+            }
+        };
+        let inputs = &self.chosen.graph(context).nodes()[node.0].inputs;
+        for (i, input) in inputs.iter().enumerate() {
+            match &input.binding {
+                Binding::Node { node: from } => {
+                    let source = match overrides_of(input) {
+                        None => Some(context),
+                        Some(overrides) => self.contexts.hidden(context, &overrides),
+                    };
+                    if let Some(source) = source {
+                        take(source, *from);
+                    }
+                }
+                Binding::Conditional(conditional) => {
+                    if let Some(decider) = conditional.by_node {
+                        take(context, decider);
+                    }
+                    if let Feed::Binding(Binding::Node { node: from }) =
+                        self.branch(context, node, i, conditional)
+                    {
+                        take(context, from);
+                    }
+                }
+                _ => {}
+            }
+        }
+        files
+    }
+
+    /// Whether `files`, which the result of a run is of, changed meanwhile, so that
+    /// it is to be computed again. Not for ever: a node may write what it reads.
+    fn read_outdated(&mut self, active: &Active, files: &Files) -> bool {
+        let changed = self.stamps.changed_of(files);
+        // What is stored is not found again, but computed.
+        if active.loading {
+            return !changed.is_empty();
+        }
+        let mut again = false;
+        for path in changed {
+            if self.stamps.recompute(&path, true) {
+                again = true;
+            } else {
+                self.warnings.insert(active.node, keeps_changing(&path));
+            }
+        }
+        again
+    }
+
+    /// Looks at the files again which parameters name or runs read, and computes
+    /// what was computed from one which changed. Says whether any did.
     pub fn check_files(&mut self) -> bool {
         let changed = self.stamps.refresh();
         for path in &changed {
@@ -2593,7 +2661,7 @@ impl Engine {
                 .into_iter()
                 .map(|context| {
                     let graph = self.chosen.graph(context);
-                    let nodes: BTreeSet<NodeId> = graph
+                    let mut nodes: BTreeSet<NodeId> = graph
                         .nodes()
                         .iter()
                         .filter(|node| {
@@ -2603,10 +2671,26 @@ impl Engine {
                         })
                         .map(|node| node.id)
                         .collect();
+                    // Those which read it, and all which take from them.
+                    let reading = graph.nodes().iter().filter(|node| {
+                        let state = self.instances.state_in(context, node.id);
+                        files_of(state).get(path).is_some_and(|stamp| {
+                            let files = Files::from([(path.clone(), stamp.clone())]);
+                            !self.stamps.hold(&files)
+                        })
+                    });
+                    for node in reading {
+                        nodes.extend(self.with_downstream(context, node.id));
+                    }
                     (context, nodes)
                 })
                 .filter(|(_, nodes)| !nodes.is_empty())
                 .collect();
+            // Nobody waits for it, as while the one run which reads it is
+            // underway: that is seen when it is done.
+            if found.is_empty() {
+                continue;
+            }
             let underway = found.iter().any(|(_, nodes)| {
                 (self.runs.active()).any(|run| !run.stale && nodes.contains(&run.node))
             });
@@ -2616,10 +2700,7 @@ impl Engine {
                 }
             } else {
                 for node in found.into_iter().flat_map(|(_, nodes)| nodes) {
-                    let why = format!(
-                        "`{path}` keeps changing while it is read: not computed again for that"
-                    );
-                    self.warnings.insert(node, why);
+                    self.warnings.insert(node, keeps_changing(path));
                 }
             }
         }
@@ -2680,7 +2761,7 @@ impl Engine {
         let mut complete = true;
         for queried in graph.history_set(node) {
             match self.stored.digest(queried) {
-                Some(digest) => key.data.push((DataSource::Query(queried), digest.clone())),
+                Some(digest) => key.data.push((TrackedData::Query(queried), digest.clone())),
                 None => complete = false,
             }
         }
@@ -2692,7 +2773,7 @@ impl Engine {
             }
             match self.annotation_data(context, of, all) {
                 Ok(Some((data, _))) => {
-                    let source = DataSource::Table { table: of, all };
+                    let source = TrackedData::Table { table: of, all };
                     key.data.push((source, database::digest(&data)));
                 }
                 _ => complete = false,
@@ -2703,7 +2784,7 @@ impl Engine {
             for &(param, _) in &key.params {
                 let stamp = self.file_of(context, graph, param);
                 if let Some(stamp) = stamp.and_then(|path| self.stamps.of(&path)) {
-                    key.data.push((DataSource::File(param), stamp));
+                    key.data.push((TrackedData::File(param), stamp));
                 }
             }
         }
@@ -2911,13 +2992,20 @@ impl Engine {
             self.schedule();
             return;
         };
+        let own = std::mem::take(&mut output.files);
+        // What acts does not act again because a file changed.
+        let acts = self.graph.node(active.node).is_some_and(|n| n.confirm);
+        if !acts {
+            output.files = with_taken(&active, own);
+        }
+        let reread = !active.stale && self.read_outdated(&active, &output.files);
         let mut unused = vec![run];
         // Also that of a stale run, for the values it ran with.
         let (dropped, warning) = self.store(&active, &output, value);
         unused.extend(dropped);
         // Figures drawn before the colors changed are drawn again.
         let drawn = output.figures || self.demand.has_figures_of(run);
-        let outdated = drawn && active.dark != self.dark;
+        let outdated = reread || (drawn && active.dark != self.dark);
         if !active.stale {
             if let Some(warning) = warning {
                 self.warnings.insert(active.node, warning);
@@ -2968,7 +3056,7 @@ impl Engine {
         let warning = if active.loading {
             None
         } else {
-            self.save(active.run, node, &key, output.mismatch, value)
+            self.save(active.run, node, &key, output, value)
         };
         let storage = &self.graph.nodes()[node.0].storage;
         if !storage.cache {
@@ -2991,10 +3079,10 @@ impl Engine {
         run: RunId,
         node: NodeId,
         key: &Key,
-        mismatch: bool,
+        output: &Output,
         value: Option<Written>,
     ) -> Option<String> {
-        let (warning, saved) = self.stored.save(run, node, key, mismatch, value);
+        let (warning, saved) = self.stored.save(run, node, key, output, value);
         if saved {
             self.refresh(node);
         }
@@ -3002,9 +3090,9 @@ impl Engine {
     }
 
     /// What the database has for the current values of `node`, as the worker takes
-    /// it; each key is only asked for once.
-    fn load(&mut self, node: NodeId, key: &Key) -> Option<Written> {
-        let (value, warning) = self.stored.load(node, key);
+    /// it, with the files it was computed from; each key is only asked for once.
+    fn load(&mut self, node: NodeId, key: &Key) -> Option<(Written, Files)> {
+        let (value, warning) = self.stored.load(node, key, &self.stamps);
         if let Some(warning) = warning {
             self.warnings.insert(node, warning);
         }
@@ -3012,8 +3100,14 @@ impl Engine {
     }
 
     /// A run raised an exception.
-    pub fn failed(&mut self, run: RunId, failure: Failure) {
+    pub fn failed(&mut self, run: RunId, mut failure: Failure) {
         if let Some(active) = self.runs.remove(run) {
+            let own = std::mem::take(&mut failure.files);
+            // What acts does not act again because a file changed.
+            if self.graph.node(active.node).is_some_and(|n| !n.confirm) {
+                failure.files = with_taken(&active, own);
+            }
+            let reread = !active.stale && self.read_outdated(&active, &failure.files);
             self.end(
                 active.clone(),
                 Outcome::Failed {
@@ -3032,6 +3126,9 @@ impl Engine {
                     let warning = format!("cannot load the stored result: {}", failure.message);
                     self.warnings.insert(active.node, warning);
                     self.stored.miss(active.node, key);
+                    self.instances.set_of(&active.instance, NodeState::Waiting);
+                }
+                None if reread => {
                     self.instances.set_of(&active.instance, NodeState::Waiting);
                 }
                 None => {
@@ -3235,7 +3332,9 @@ impl Engine {
             }
             let id = ready.node();
             let store = self.store_to(id, ready.key.as_ref());
+            let files = self.taken_files(ready.context, ready.instance.node);
             let run = self.start(ready.context, ready.instance.clone(), ready.key, false);
+            self.runs.takes_files(run, files);
             let debug = self.runs.get(run).and_then(|a| a.debug);
             self.requests.push(Request::Run {
                 run,
@@ -3537,7 +3636,9 @@ impl Engine {
                 return Some(self.instances.state_in(context, id).clone());
             }
         }
-        if let Some(entry) = self.memory.get(id, key, self.dark) {
+        if let Some(entry) = self.memory.get(id, key, self.dark)
+            && self.stamps.hold(&entry.output.files)
+        {
             if let Some(warning) = entry.warning {
                 self.warnings.insert(id, warning);
             }
@@ -3549,13 +3650,14 @@ impl Engine {
             });
         }
         // The worker is given it, which is not worth listing as running.
-        let value = self.load(id, key)?;
+        let (value, files) = self.load(id, key)?;
         self.found(context, id, key);
         // Resolved just before, and found.
         let instance = self.instances.instance_in(context, id);
         let instance = instance.expect("an instance").clone();
         let data = self.data();
         let run = self.start(context, instance, Some(key.clone()), true);
+        self.runs.takes_files(run, files);
         self.requests.push(Request::Load {
             run,
             node: id.0,
@@ -4254,6 +4356,7 @@ impl Engine {
                 failure: Failure {
                     details: message.clone(),
                     message,
+                    ..Default::default()
                 },
             }
         } else if self.held && !self.chosen.graph(context).parameter_set(id).is_empty() {
@@ -4332,6 +4435,28 @@ fn stays(id: NodeId, state: &NodeState) -> bool {
         state,
         NodeState::Running { .. } | NodeState::Done { .. } | NodeState::Failed { .. }
     ) || *state == (NodeState::Cancelled { node: id })
+}
+
+/// The files what a node came to was computed from.
+fn files_of(state: &NodeState) -> &Files {
+    static NONE: Files = Files::new();
+    match state {
+        NodeState::Done { output, .. } => &output.files,
+        NodeState::Failed { failure } => &failure.files,
+        _ => &NONE,
+    }
+}
+
+/// The files a run which read `own` depends on, with those of what it took: these
+/// say what a file was like first.
+fn with_taken(active: &Active, own: Files) -> Files {
+    let mut files = own;
+    files.extend(active.files.clone());
+    files
+}
+
+fn keeps_changing(path: &str) -> String {
+    format!("`{path}` keeps changing while it is read: not computed again for that")
 }
 
 /// How much is done for an instance in a state which a context gives it: one

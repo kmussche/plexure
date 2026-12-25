@@ -244,6 +244,11 @@ pub enum Request {
     Diagnose { id: u64 },
 }
 
+/// The files and directories a run said it reads (`plexure.track_file`), by their
+/// absolute paths, with what told each apart when it said so: see
+/// [`crate::FileStamps`]. `None` where there was nothing.
+pub type Files = BTreeMap<String, Option<String>>;
+
 /// What a successful run returned.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Output {
@@ -279,6 +284,10 @@ pub struct Output {
     /// name of an enum member...); none if it chooses none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<String>,
+    /// The files it was computed from: those the run read, to which the engine
+    /// adds those of the results it took.
+    #[serde(default, skip_serializing_if = "Files::is_empty")]
+    pub files: Files,
     /// Of a `persist` node, the result as its database takes it, if it is of the
     /// annotated type; only the engine is told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -303,12 +312,15 @@ pub struct Displayed {
 }
 
 /// Why a run failed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
     /// The exception, e.g. `ValueError: boom`.
     pub message: String,
     /// The complete traceback.
     pub details: String,
+    /// As [`Output::files`]: it may not fail once one of them changed.
+    #[serde(default, skip_serializing_if = "Files::is_empty")]
+    pub files: Files,
 }
 
 /// The Python sources a browser imports to compute browser nodes.

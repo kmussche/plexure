@@ -44,6 +44,7 @@ from plexure import (
     _shapes,
     _spare,
     _store,
+    _track,
     _version,
 )
 from plexure._plexure import (
@@ -2508,6 +2509,7 @@ class Worker:
         _logging.node.name = self.names[node]
         _logging.node.run = run
         _display.current.displays = displays
+        _track.current.files = files = {}
         canceller = self.cancellers.get(run)
         try:
             try:
@@ -2525,6 +2527,7 @@ class Worker:
                             store,
                             reporter,
                             displays,
+                            files,
                         )
             except BaseException as error:
                 # Whatever went wrong around the call, the server is told: a run
@@ -2538,6 +2541,7 @@ class Worker:
             _logging.node.name = None
             _logging.node.run = None
             _display.current.displays = None
+            _track.current.files = None
             if displays is not None:
                 displays.close()
             with self.finished:
@@ -2545,7 +2549,16 @@ class Worker:
                 self.finished.notify_all()
 
     def compute(
-        self, run, node, function, values, transforms, store, reporter, displays
+        self,
+        run,
+        node,
+        function,
+        values,
+        transforms,
+        store,
+        reporter,
+        displays,
+        files,
     ) -> None:
         canceller = self.cancellers.get(run)
 
@@ -2571,6 +2584,8 @@ class Worker:
             if cancelled():
                 return
             output, table, images, tree = self.describe(node, result)
+            if files:
+                output["files"] = files
             _restore_backend_variable()
             # Last, so that nothing is written for a run which fails.
             if self.stored[node] and not output["mismatch"]:
@@ -2584,7 +2599,10 @@ class Worker:
                     output["value"] = _store.write(result, about, store)
         except BaseException as error:
             if not cancelled():
-                self.send({"event": "failed", "run": run, "failure": _failure(error)})
+                failure = _failure(error)
+                if files:
+                    failure["files"] = files
+                self.send({"event": "failed", "run": run, "failure": failure})
             return
         self.report(run, result, output, table, images, tree)
 

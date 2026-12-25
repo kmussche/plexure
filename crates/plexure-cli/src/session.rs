@@ -20,17 +20,16 @@ use plexure_core::job::{
 };
 use plexure_core::journal::{JournalQuery, JournalReply};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
-use plexure_core::{Carried, FileStamps, 
-    ImageContent,
-    Confirmation, ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, ContextSnapshot,
-    DEFAULT_MAX_RUNS, DataReply, Demand, DirQuery, DocQuery, Engine, FileDoc, FileReply, FrameData,
-    Graph, ImageData, ImageQuery, InteractQuery, Job, JobId, JobStatus, Jobs, Listing, LogBatch,
-    LogBuffer, LogRecord, NodeAction, NodeState, OpenSession, Outcome, Page, PageQuery, ParamKey,
-    PathListing, PathQuery, Place, PluginAllData, PluginAllQuery, PluginData, PluginQuery,
-    PyodideMode, ROOT_CONTEXT, RecentValues, Restore, RunBatch, RunBuffer, RunContext, RunRecord,
-    SavedScopes, SavedSelection, ScopeId, ScopeTree, Search, SearchQuery, SelectRow, SessionMemory,
-    Snapshot, Stats, Storing, UiAction, UiQuery, UiReply, Unselect, ValueData, ValueQuery, doc,
-    file_key, files, search,
+use plexure_core::{
+    ActionRequest, AnnotateRequest, Bundle, Carried, ClientContexts, Confirmation, ContextId,
+    ContextSnapshot, DEFAULT_MAX_RUNS, DIRECTORY, DataReply, Demand, DirQuery, DocQuery, Engine,
+    FileDoc, FileReply, FileStamps, FrameData, Graph, ImageContent, ImageData, ImageQuery,
+    InteractQuery, Job, JobId, JobStatus, Jobs, Listing, LogBatch, LogBuffer, LogRecord,
+    NodeAction, NodeState, OpenSession, Outcome, Page, PageQuery, ParamKey, PathListing, PathQuery,
+    Place, PluginAllData, PluginAllQuery, PluginData, PluginQuery, PyodideMode, ROOT_CONTEXT,
+    RecentValues, Restore, RunBatch, RunBuffer, RunContext, RunRecord, SavedScopes, SavedSelection,
+    ScopeId, ScopeTree, Search, SearchQuery, SelectRow, SessionMemory, Snapshot, Stats, Storing,
+    UiAction, UiQuery, UiReply, Unselect, ValueData, ValueQuery, doc, file_key, files, search,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -104,9 +103,14 @@ struct DiskStamps;
 
 impl FileStamps for DiskStamps {
     fn stamp(&self, path: &str) -> Option<String> {
-        let meta = std::fs::metadata(path).ok().filter(|meta| meta.is_file())?;
+        let meta = std::fs::metadata(path).ok()?;
         let written = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        Some(format!("{}:{}", written.as_nanos(), meta.len()))
+        let written = written.as_nanos();
+        match (meta.is_file(), meta.is_dir()) {
+            (true, _) => Some(format!("{written}:{}", meta.len())),
+            (_, true) => Some(format!("{DIRECTORY}{written}")),
+            _ => None,
+        }
     }
 }
 
@@ -446,7 +450,11 @@ impl Computed {
     /// Ends the named worker `name` and fails what it had.
     fn lose_worker(&mut self, name: &str, message: String, details: String) {
         self.workers.remove(name);
-        let failure = Failure { message, details };
+        let failure = Failure {
+            message,
+            details,
+            ..Default::default()
+        };
         for (answer, token) in self.driver.worker_lost(name, failure) {
             token(answer);
         }
@@ -4035,6 +4043,7 @@ impl Inner {
                 state.shown.engine_mut().worker_lost(Failure {
                     details: message.clone(),
                     message,
+                    ..Default::default()
                 });
             }
             // Not worth keeping without its worker.

@@ -400,6 +400,7 @@ fn nodes_defining_parameters_can_be_left_out_of_the_outputs() {
         let failure = Failure {
             message: "no bounds".into(),
             details: String::new(),
+            ..Default::default()
         };
         s.engine.failed(bounds, failure);
     });
@@ -585,6 +586,7 @@ fn failures_and_unexpected_types_are_shown() {
             Failure {
                 message: "ValueError: boom".into(),
                 details: "Traceback ...".into(),
+                ..Default::default()
             },
         )
     });
@@ -3924,6 +3926,7 @@ fn a_failure_replaces_what_was_shown() {
             Failure {
                 message: "ValueError: boom".into(),
                 details: "trace".into(),
+                ..Default::default()
             },
         )
     });
@@ -4873,7 +4876,13 @@ impl plexure_core::Results for NoResults {
         &mut self,
         _: &plexure_core::database::Table,
         _: &[plexure_core::database::Cell],
-    ) -> Result<Option<plexure_core::database::Stored>, String> {
+    ) -> Result<
+        Option<(
+            plexure_core::database::Stored,
+            plexure_core::protocol::Files,
+        )>,
+        String,
+    > {
         Ok(None)
     }
     fn save(
@@ -4881,6 +4890,7 @@ impl plexure_core::Results for NoResults {
         _: &plexure_core::database::Table,
         _: &[plexure_core::database::Cell],
         _: &plexure_core::database::Stored,
+        _: &plexure_core::protocol::Files,
     ) -> Result<(), String> {
         Ok(())
     }
@@ -4959,7 +4969,13 @@ impl plexure_core::Results for TwoRows {
         &mut self,
         _: &plexure_core::database::Table,
         _: &[plexure_core::database::Cell],
-    ) -> Result<Option<plexure_core::database::Stored>, String> {
+    ) -> Result<
+        Option<(
+            plexure_core::database::Stored,
+            plexure_core::protocol::Files,
+        )>,
+        String,
+    > {
         Ok(None)
     }
     fn save(
@@ -4967,6 +4983,7 @@ impl plexure_core::Results for TwoRows {
         _: &plexure_core::database::Table,
         _: &[plexure_core::database::Cell],
         _: &plexure_core::database::Stored,
+        _: &plexure_core::protocol::Files,
     ) -> Result<(), String> {
         Ok(())
     }

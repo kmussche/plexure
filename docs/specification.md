@@ -2036,12 +2036,20 @@ part of what its result is kept by:
   the modification time and size of the file are part of the key of the result (not of
   `confirm` nodes, which do not act again because a file changed). The session looks at
   these files twice a second, and before it takes the result of a run: a changed file
-  computes what takes it again, in every context. `plexure.file(path)` makes a parameter
-  of a path, called after it, with it as default. Relative paths are relative to the
-  directory Plexure runs in. A path written in a function, a `str`, a directory and
-  anything remote are not seen.
+  computes what takes it again, in every context. Relative paths are relative to the
+  directory Plexure runs in. A directory, a `str` and anything remote are not seen.
+- **Files a node reads by itself**, which it names with `plexure.track_file(path)` in its
+  body, just before reading them; it returns the path. They are known only once the node
+  has run, so they are no part of the key: a result has the modification time and size
+  each file had at the call, and those of the results it was computed from, and is used
+  (from memory, from a table of `version="auto"`) only while all are the same. The session
+  looks at them as at the others, and a change computes the node and what is downstream of
+  it again, also if the run failed. A file which is not there may be named: the node runs
+  again when it is. Of a directory, only that entries are added, removed or replaced is
+  seen. A `confirm` node does not act again for them, and what it returns has none. Only
+  the thread which calls the function is listened to. In a browser the call does nothing.
 - **A file which keeps changing** while what reads it is computed (a node writing the
-  file it takes) computes it again twice, then no more; the node has a warning.
+  file it takes or names) computes it again twice, then no more; the node has a warning.
 - **`@node(pure=False)`** says the result does not follow from what the node takes:
   nothing of it, or of what takes from it, is kept over a reload. It cannot be combined
   with `persist`.
@@ -2114,7 +2122,7 @@ repository, or else its full path. It has:
   versions") of the node and of everything upstream (a `version` given by hand where a
   node upstream has one), their return annotations, the wiring and the choices of the
   parameters. It is used only when asked for. All such versions share a table, in which
-  the version is a column, and so is the digest of each file a parameter upstream names;
+  the version is a column, and so is the digest of each file a parameter upstream names (the files of `plexure.track_file` are in the column `files`, by which rows are not found);
   a change of the parameters upstream makes another table. A node with `pure=False`
   upstream, or itself, keeps nothing and says so. In the Database panel ("Outdated") and
   with `plexure database prune TABLE` the rows of other versions, and their files, are

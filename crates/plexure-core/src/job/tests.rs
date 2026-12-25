@@ -465,6 +465,7 @@ fn failures_are_counted_and_told() {
     let failure = crate::protocol::Failure {
         message: "ValueError: no".into(),
         details: String::new(),
+        ..Default::default()
     };
     e.failed(run, failure);
     jobs.advance(&mut e, true);

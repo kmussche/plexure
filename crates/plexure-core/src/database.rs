@@ -8,13 +8,13 @@
 //! files.
 
 use crate::annotations;
-use crate::cache::{DataSource, Key, Value};
+use crate::cache::{Key, TrackedData, Value};
 use crate::graph::Query;
 use crate::graph::{
     Binding, BranchSource, Conditional, Graph, MetadataId, Node, NodeId, ParamId, ParamKey,
     PersistMode, ResultKind,
 };
-use crate::protocol::QueryData;
+use crate::protocol::{Files, QueryData};
 use crate::table;
 use crate::value::{Choices, ValueType};
 use serde_json::{Value as Json, json};
@@ -171,6 +171,9 @@ pub const RESULT: &str = "result";
 /// column of the result: `file`, `npy` or `json`.
 pub const FORMAT: &str = "format";
 
+/// The column of [`Table::files`], as JSON.
+pub const FILES: &str = "files";
+
 /// What fills a column of a [`Table`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Source {
@@ -183,7 +186,7 @@ enum Source {
     /// The version of a node upstream, which is the same for all rows.
     Version(String),
     /// The digest of the data of a queried node or of a table of metadata.
-    Data(DataSource),
+    Data(TrackedData),
 }
 
 /// A column of the stored results as a data frame has them.
@@ -239,6 +242,9 @@ pub struct Table {
     sources: Vec<Source>,
     /// The type of the results.
     pub result: ResultType,
+    /// Whether its rows say which files the runs read (`plexure.track_file`), as
+    /// those of an automatic version do.
+    pub files: bool,
     /// The directory of the data storage its files are in.
     pub folder: String,
     /// What the node and everything upstream of it are made of.
@@ -252,11 +258,15 @@ pub struct Table {
 impl Table {
     /// The columns which hold a result, with the SQL type of each.
     pub fn result_columns(&self) -> Vec<(&'static str, &'static str)> {
-        match self.result {
+        let mut columns = match self.result {
             ResultType::Value(ty) => vec![(RESULT, ColumnType::of(ty).sql())],
             // Declared so that a blob and a text are each kept as they are.
             ResultType::Object => vec![(FORMAT, "TEXT"), (RESULT, "BLOB")],
+        };
+        if self.files {
+            columns.push((FILES, "TEXT"));
         }
+        columns
     }
 
     /// The values of [`Self::columns`] for `key`; why such a result cannot be
@@ -312,10 +322,10 @@ impl Table {
             let now = match source {
                 Source::Parameter { .. } => None,
                 Source::Version(version) => Some(version),
-                Source::Data(DataSource::Query(node)) => digests.get(node),
+                Source::Data(TrackedData::Query(node)) => digests.get(node),
                 // Those of the current values cannot be told by.
                 // Not columns: who gives a version says when results change.
-                Source::Data(DataSource::Table { .. } | DataSource::File(_)) => None,
+                Source::Data(TrackedData::Table { .. } | TrackedData::File(_)) => None,
             };
             *cell != Cell::Null && now.is_some_and(|now| *cell != Cell::Text(now.clone()))
         })
@@ -371,11 +381,18 @@ impl Table {
 
 /// Where results are kept, as the frontend has it.
 pub trait Results: Debug + Send {
-    /// The result stored for `row` (see [`Table::row`]).
-    fn load(&mut self, table: &Table, row: &[Cell]) -> Result<Option<Stored>, String>;
+    /// The result stored for `row` (see [`Table::row`]), with the files it was
+    /// computed from if [`Table::files`].
+    fn load(&mut self, table: &Table, row: &[Cell]) -> Result<Option<(Stored, Files)>, String>;
     /// Stores a result, replacing what there was for `row`, whose files are
     /// removed.
-    fn save(&mut self, table: &Table, row: &[Cell], result: &Stored) -> Result<(), String>;
+    fn save(
+        &mut self,
+        table: &Table,
+        row: &[Cell],
+        result: &Stored,
+        files: &Files,
+    ) -> Result<(), String>;
     /// Removes the files of a result which is not to be stored.
     fn discard(&mut self, table: &Table, result: &Stored);
     /// Removes all rows, and their files.
@@ -647,7 +664,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             // There is no digest of a file which is not there.
             optional: true,
         });
-        sources.push(Source::Data(DataSource::File(key)));
+        sources.push(Source::Data(TrackedData::File(key)));
     }
     let versions = match &auto {
         Some(version) => vec![("version".to_owned(), node, version.clone())],
@@ -686,7 +703,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             ty: ColumnType::Text,
             optional: !always_queried.contains(&n.id),
         });
-        sources.push(Source::Data(DataSource::Query(n.id)));
+        sources.push(Source::Data(TrackedData::Query(n.id)));
     }
     let always_tabled = always.table_set(id);
     for (of, all) in graph.table_set(id) {
@@ -697,7 +714,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             ty: ColumnType::Text,
             optional: !always_tabled.contains(&(of, all)),
         });
-        sources.push(Source::Data(DataSource::Table { table: of, all }));
+        sources.push(Source::Data(TrackedData::Table { table: of, all }));
     }
     match result {
         ResultType::Value(ty) => fields.push(Field {
@@ -707,6 +724,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         }),
         ResultType::Object => fields.clear(),
     }
+    let files = auto.is_some() && !node.confirm;
     // Of other parameters it is another table.
     let version = match auto {
         None => version.to_owned(),
@@ -716,7 +734,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
                 .map(|c| (&c.name, c.ty.sql(), c.optional))
                 .collect();
             let object = result == ResultType::Object;
-            let made = json!([made, object]).to_string();
+            let made = json!([made, object, files]).to_string();
             format!("{AUTO_VERSION}-{:08x}", hash(&made) >> 32)
         }
     };
@@ -732,6 +750,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         columns,
         sources,
         result,
+        files,
         fingerprint,
         fields,
     })
@@ -1296,7 +1315,7 @@ mod tests {
 
         let key = Key {
             params: Vec::new(),
-            data: vec![(crate::cache::DataSource::Query(TOTAL), digest(&data))],
+            data: vec![(crate::cache::TrackedData::Query(TOTAL), digest(&data))],
         };
         assert_eq!(of_summary.row(&key), Ok(vec![Cell::Text(digest(&data))]));
     }

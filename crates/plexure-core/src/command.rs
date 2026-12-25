@@ -1947,6 +1947,7 @@ mod tests {
             Failure {
                 message: "ValueError: boom".into(),
                 details: "Traceback\nValueError: boom".into(),
+                ..Default::default()
             },
         );
         let failed = report(&snapshot(&engine), None, None);

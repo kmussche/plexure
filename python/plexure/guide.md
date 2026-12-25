@@ -858,9 +858,14 @@ inputs, it returns the same. Say so where that is not so.
 
 - A node which **reads a file** takes it as a `pathlib.Path`. Plexure then looks at the
   file: when it changes, the node and what takes from it are computed again, without a
-  reload, and what is in the cache for the old contents is not used. `plexure.file(path)`
-  is a parameter of such a path, called after the file. A path written in the body of
-  the function, or given as a `str`, is not seen. Nor are directories.
+  reload, and what is in the cache for the old contents is not used. This is the way for
+  a file the user may choose. A `str` is not looked at, nor is a directory.
+- A node which **reads a file nobody chooses** says so in its body, with
+  `plexure.track_file(path)`, just before reading it. It returns the path, so it fits any
+  library: `pl.read_csv(track_file("rates.csv"))`. The file is then looked at likewise.
+  It may be missing (the node runs again once it is there), or be a directory, of which
+  only added and removed entries are seen. Call it from the function itself, not from a
+  thread or process it starts.
 - A node which would return something else another time, because it asks a server, reads
   the clock or draws random numbers, is marked `@node(pure=False)`. (With a seed which
   is a parameter, random numbers are predictable.)
@@ -869,21 +874,25 @@ inputs, it returns the same. Say so where that is not so.
 ```python
 import pathlib
 import time
-from plexure import bind, file, node
+from plexure import Parameter, bind, node, track_file
 
-data = file(__file__)  # such as "measurements.csv"
+data = Parameter[pathlib.Path]("data", default=pathlib.Path(__file__))
 
 @node()
 @bind(path=data)
 def load(path: pathlib.Path) -> str:
     return path.read_text()
 
+@node(cache=True)
+def settings() -> str:
+    return track_file(__file__).read_text()  # such as "settings.toml"
+
 @node(pure=False)
 def now() -> float:
     return time.time()
 ```
 
-A node which writes the file it takes is computed a few times and then left alone, with a
+A node which writes the file it takes or names is computed a few times and then left alone, with a
 warning. Automatic jobs do not start over when a file changes.
 
 ### Cache and database
@@ -909,14 +918,14 @@ def expensive(n: int = 1000) -> int:
 
 - When a result is kept for the current values, it is shown without calling the function
   and without waiting for the nodes upstream, which are still computed.
-- Keep a function's result only if it follows from the parameters: one reading files or
-  using random numbers may show an old result.
+- Keep a function's result only if it follows from the parameters and the files Plexure
+  knows of: one reading other files or using random numbers may show an old result.
 - The objects themselves are kept, not copies: do not change inputs in place.
 - **A reload keeps the cache** of a node whose code, and that of everything upstream of
   it, is the same and wired the same, and whose files are unchanged: it is not computed
   again. **So a node reading something it was not told about (see "What a result depends
-  on") shows its old result after saving the file, until 🔄 "Recompute".** Declare the
-  file with `plexure.file`, or say `pure=False`.
+  on") shows its old result after saving the file, until 🔄 "Recompute".** Name the
+  file with `plexure.track_file`, or say `pure=False`.
 - What is kept over a reload is copied into a new Python process: plain values,
   containers of them, pydantic models, NumPy arrays, data frames and PIL images, up to
   256 MiB a result. Anything else (a figure, a model of a library, an open connection) is

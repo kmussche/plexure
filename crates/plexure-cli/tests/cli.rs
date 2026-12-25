@@ -727,11 +727,11 @@ fn a_changed_file_computes_what_takes_it_again() {
     let path = script(
         "import pathlib\nimport plexure\n\n\
          @plexure.node(cache=True)\n\
-         @plexure.bind(path=plexure.file(str(pathlib.Path(__file__).with_name('data'))))\n\
+         @plexure.bind(path=plexure.Parameter[pathlib.Path]('data', default=pathlib.Path(__file__).with_name('data')))\n\
          def read(path: pathlib.Path) -> str:\n    return path.read_text()\n\n\
          @plexure.node()\n@plexure.bind(text=read)\ndef length(text: str) -> int:\n    return len(text)\n\n\
          @plexure.node()\n\
-         @plexure.bind(path=plexure.file(str(pathlib.Path(__file__).with_name('log'))))\n\
+         @plexure.bind(path=plexure.Parameter[pathlib.Path]('log', default=pathlib.Path(__file__).with_name('log')))\n\
          def grows(path: pathlib.Path) -> int:\n    \
          with path.open('a') as file:\n        file.write('x')\n    return path.stat().st_size\n",
     );
@@ -753,6 +753,63 @@ fn a_changed_file_computes_what_takes_it_again() {
     std::thread::sleep(Duration::from_millis(1500));
     let written = std::fs::metadata(path.with_file_name("log")).unwrap().len();
     assert!(written <= 4, "{written}");
+}
+
+#[test]
+fn a_file_a_node_says_it_reads_is_part_of_what_its_results_depend_on() {
+    let path = script(
+        "import pathlib\nimport plexure\n\nHERE = pathlib.Path(__file__).parent\n\n\
+         def note(name):\n    with open(HERE / 'calls', 'a') as file:\n        \
+         file.write(name + ' ')\n\n\
+         @plexure.node(cache=True)\ndef read() -> str:\n    note('read')\n    \
+         return plexure.track_file(HERE / 'data').read_text()\n\n\
+         @plexure.node(persist=True, version='auto')\n@plexure.bind(text=read)\n\
+         def length(text: str) -> int:\n    note('length')\n    return len(text)\n\n\
+         @plexure.node()\ndef entries() -> int:\n    \
+         return len(list(plexure.track_file(HERE / 'folder').iterdir()))\n",
+    );
+    let folder = path.with_file_name("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let database = path.with_file_name("results.sqlite3");
+    let open = || Session::new(source(path.clone()).with_database(Some(database.clone())));
+    let calls = || std::fs::read_to_string(path.with_file_name("calls")).unwrap();
+    let session = open();
+    session.wait_loaded();
+    // It is not there yet.
+    wait_until(&session, |s| {
+        matches!(node(s, "read"), NodeState::Failed { .. })
+    });
+    let wait_for = |session: &Session, name: &str, text: &str| {
+        wait_until(
+            session,
+            |s| matches!(node(s, name), NodeState::Done { output, .. } if output.text == text),
+        );
+    };
+    std::fs::write(path.with_file_name("data"), "one").unwrap();
+    wait_for(&session, "length", "3");
+    wait_for(&session, "entries", "0");
+    std::fs::write(folder.join("new"), "").unwrap();
+    wait_for(&session, "entries", "1");
+    // Kept over a reload, and in the database, for as long as the file is.
+    let before = calls();
+    session.reload();
+    session.wait_loaded();
+    wait_for(&session, "length", "3");
+    assert_eq!(calls(), before);
+    std::fs::write(path.with_file_name("data"), "three").unwrap();
+    wait_for(&session, "length", "5");
+    session.close();
+    let session = open();
+    session.wait_loaded();
+    wait_for(&session, "length", "5");
+    let count = |name| calls().matches(name).count();
+    assert_eq!(count("length"), 2);
+    session.close();
+    std::fs::write(path.with_file_name("data"), "seventh").unwrap();
+    let session = open();
+    session.wait_loaded();
+    wait_for(&session, "length", "7");
+    assert_eq!(count("length"), 3);
 }
 
 #[test]

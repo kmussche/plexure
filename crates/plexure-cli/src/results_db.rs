@@ -7,11 +7,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use plexure_core::annotations;
 use plexure_core::database::{
-    self, ARCHIVED, Bookkeeping, Cell, FORMAT as FORMAT_COLUMN, Inventory, METADATA_FORMATS,
-    METADATA_TABLES, Mismatched, JOBS_TABLE as JOBS, RECENT_TABLE as RECENT, RESULT, RESULT_TABLES as TABLES,
-    DISABLED_TABLE as DISABLED, ResultType, SCOPES_TABLE as SCOPES, NOTES_TABLE as NOTES, Shown, Stored, Table, TableAction, TableEntry, TableKind,
+    self, ARCHIVED, Bookkeeping, Cell, DISABLED_TABLE as DISABLED, FILES, FORMAT as FORMAT_COLUMN,
+    Inventory, JOBS_TABLE as JOBS, METADATA_FORMATS, METADATA_TABLES, Mismatched,
+    NOTES_TABLE as NOTES, RECENT_TABLE as RECENT, RESULT, RESULT_TABLES as TABLES, ResultType,
+    SCOPES_TABLE as SCOPES, Shown, Stored, Table, TableAction, TableEntry, TableKind,
 };
 use plexure_core::journal::{JournalChange, Note};
+use plexure_core::protocol::Files;
 use plexure_core::{Database, Graph, Job, MetadataId, RecentValues, Results, SavedScopes};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, ToSql, TransactionBehavior, params_from_iter};
@@ -393,7 +395,34 @@ impl SqliteResults {
         found.collect()
     }
 
-    fn insert(&mut self, table: &Table, row: &[Cell], result: &Stored) -> Result<(), String> {
+    /// The files the result for `row` was computed from.
+    fn files_of(&self, table: &Table, row: &[Cell]) -> Result<Files, String> {
+        if !table.files {
+            return Ok(Files::new());
+        }
+        let query = format!(
+            "SELECT {} FROM {}{}",
+            quote(FILES),
+            quote(&table.name),
+            matching(table)
+        );
+        let text: String = self
+            .connection
+            .prepare_cached(&query)
+            .and_then(|mut found| {
+                found.query_row(params_from_iter(row.iter().map(Sql)), |row| row.get(0))
+            })
+            .map_err(|e| e.to_string())?;
+        serde_json::from_str(&text).map_err(|e| format!("the files of a stored result: {e}"))
+    }
+
+    fn insert(
+        &mut self,
+        table: &Table,
+        row: &[Cell],
+        result: &Stored,
+        files: &Files,
+    ) -> Result<(), String> {
         let name = quote(&table.name);
         let mut values: Vec<ToSqlOutput<'_>> = row.iter().map(sql_value).collect();
         let text = |text: &str| ToSqlOutput::Owned(Value::Text(text.to_owned()));
@@ -406,6 +435,10 @@ impl SqliteResults {
                 let data = BASE64.decode(data).map_err(|e| e.to_string())?;
                 values.extend([text("npy"), ToSqlOutput::Owned(Value::Blob(data))]);
             }
+        }
+        if table.files {
+            let files = serde_json::to_string(files).map_err(|e| e.to_string())?;
+            values.push(text(&files));
         }
         let columns: Vec<String> = table
             .columns
@@ -1241,24 +1274,31 @@ impl Results for SqliteResults {
         complete(self.rows(table, &columns, sort, offset, limit))
     }
 
-    fn load(&mut self, table: &Table, row: &[Cell]) -> Result<Option<Stored>, String> {
+    fn load(&mut self, table: &Table, row: &[Cell]) -> Result<Option<(Stored, Files)>, String> {
         let found = self.stored(table, row).map_err(|e| e.to_string())?;
         match found.into_iter().next() {
             None => Ok(None),
             Some(None) => Err("a stored result cannot be read".into()),
             Some(Some(result)) => {
                 database::parts(table, &result)?;
-                Ok(Some(result))
+                let files = self.files_of(table, row)?;
+                Ok(Some((result, files)))
             }
         }
     }
 
-    fn save(&mut self, table: &Table, row: &[Cell], result: &Stored) -> Result<(), String> {
+    fn save(
+        &mut self,
+        table: &Table,
+        row: &[Cell],
+        result: &Stored,
+        files: &Files,
+    ) -> Result<(), String> {
         let old = match table.result {
             ResultType::Object => self.stored(table, row).map_err(|e| e.to_string())?,
             ResultType::Value(_) => Vec::new(),
         };
-        self.insert(table, row, result)?;
+        self.insert(table, row, result, files)?;
         let kept = database::parts(table, result).unwrap_or_default();
         for old in old.into_iter().flatten() {
             self.remove(table, &old, &kept);
@@ -1649,11 +1689,11 @@ impl Results for Unusable {
         Ok(Vec::new())
     }
 
-    fn load(&mut self, _: &Table, _: &[Cell]) -> Result<Option<Stored>, String> {
+    fn load(&mut self, _: &Table, _: &[Cell]) -> Result<Option<(Stored, Files)>, String> {
         Ok(None)
     }
 
-    fn save(&mut self, _: &Table, _: &[Cell], _: &Stored) -> Result<(), String> {
+    fn save(&mut self, _: &Table, _: &[Cell], _: &Stored, _: &Files) -> Result<(), String> {
         Ok(())
     }
 
@@ -2364,19 +2404,34 @@ mod tests {
         let mut results = SqliteResults::open(&path).unwrap();
         results.prepare(&table).unwrap();
         let one = row(&table, &graph, "1");
-        assert_eq!(results.load(&table, &one), Ok(None));
-        results.save(&table, &one, &int(10)).unwrap();
+        assert_eq!(
+            results
+                .load(&table, &one)
+                .map(|found| found.map(|(result, _)| result)),
+            Ok(None)
+        );
+        results.save(&table, &one, &int(10), &Files::new()).unwrap();
         results
-            .save(&table, &row(&table, &graph, "2"), &int(20))
+            .save(&table, &row(&table, &graph, "2"), &int(20), &Files::new())
             .unwrap();
-        results.save(&table, &one, &int(11)).unwrap();
+        results.save(&table, &one, &int(11), &Files::new()).unwrap();
         drop(results);
 
         let mut results = SqliteResults::open(&path).unwrap();
         results.prepare(&table).unwrap();
-        assert_eq!(results.load(&table, &one), Ok(Some(int(11))));
+        assert_eq!(
+            results
+                .load(&table, &one)
+                .map(|found| found.map(|(result, _)| result)),
+            Ok(Some(int(11)))
+        );
         results.clear(&table).unwrap();
-        assert_eq!(results.load(&table, &row(&table, &graph, "2")), Ok(None));
+        assert_eq!(
+            results
+                .load(&table, &row(&table, &graph, "2"))
+                .map(|found| found.map(|(result, _)| result)),
+            Ok(None)
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2441,16 +2496,42 @@ mod tests {
         let (quick, exact) = (row(0, "quick", "7"), row(1, "exact", "7"));
         assert!(quick.contains(&Cell::Null) && exact.contains(&Cell::Null));
         assert_ne!(quick, exact);
-        results.save(&table, &quick, &int(1)).unwrap();
-        results.save(&table, &exact, &int(2)).unwrap();
+        results
+            .save(&table, &quick, &int(1), &Files::new())
+            .unwrap();
+        results
+            .save(&table, &exact, &int(2), &Files::new())
+            .unwrap();
         // Empty cells are found as well, and replaced, not added.
-        results.save(&table, &quick, &int(3)).unwrap();
+        results
+            .save(&table, &quick, &int(3), &Files::new())
+            .unwrap();
         assert_eq!(results.count(&table), Ok(2));
-        assert_eq!(results.load(&table, &quick), Ok(Some(int(3))));
-        assert_eq!(results.load(&table, &exact), Ok(Some(int(2))));
-        assert_eq!(results.load(&table, &row(0, "quick", "8")), Ok(None));
+        assert_eq!(
+            results
+                .load(&table, &quick)
+                .map(|found| found.map(|(result, _)| result)),
+            Ok(Some(int(3)))
+        );
+        assert_eq!(
+            results
+                .load(&table, &exact)
+                .map(|found| found.map(|(result, _)| result)),
+            Ok(Some(int(2)))
+        );
+        assert_eq!(
+            results
+                .load(&table, &row(0, "quick", "8"))
+                .map(|found| found.map(|(result, _)| result)),
+            Ok(None)
+        );
         // Another choice of the same values is another result.
-        assert_eq!(results.load(&table, &row(1, "quick", "7")), Ok(None));
+        assert_eq!(
+            results
+                .load(&table, &row(1, "quick", "7"))
+                .map(|found| found.map(|(result, _)| result)),
+            Ok(None)
+        );
         // Read back with the empty cells, in the order of the columns.
         let keys = results.read_keys(&table, None, 0, None).unwrap();
         assert_eq!(keys.len(), 2);
@@ -2462,7 +2543,12 @@ mod tests {
         // choice leaves out may be empty.
         let mut results = SqliteResults::open(&path).unwrap();
         results.prepare(&table).unwrap();
-        assert_eq!(results.load(&table, &exact), Ok(Some(int(2))));
+        assert_eq!(
+            results
+                .load(&table, &exact)
+                .map(|found| found.map(|(result, _)| result)),
+            Ok(Some(int(2)))
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2500,7 +2586,7 @@ mod tests {
         assert_eq!(results.read(&table, None, 0, None), Ok(vec![]));
         for (x, result) in [("3", 1), ("1", 3), ("2", 2)] {
             results
-                .save(&table, &row(&table, &graph, x), &int(result))
+                .save(&table, &row(&table, &graph, x), &int(result), &Files::new())
                 .unwrap();
         }
         assert_eq!(results.count(&table), Ok(3));
@@ -2560,31 +2646,43 @@ mod tests {
 
         let first = write(1, false);
         results
-            .save(&table, &one, &Stored::File(first.clone()))
+            .save(&table, &one, &Stored::File(first.clone()), &Files::new())
             .unwrap();
-        let loaded = results.load(&table, &one);
+        let loaded = results
+            .load(&table, &one)
+            .map(|found| found.map(|(result, _)| result));
         assert_eq!(loaded, Ok(Some(Stored::File(first.clone()))));
         // Replaced by a directory, which is replaced by what is in the row.
         let second = write(2, true);
         results
-            .save(&table, &one, &Stored::File(second.clone()))
+            .save(&table, &one, &Stored::File(second.clone()), &Files::new())
             .unwrap();
         assert!(!exists(&first) && exists(&second));
         let npy = Stored::Npy("AAEC/w==".into());
-        results.save(&table, &one, &npy).unwrap();
+        results.save(&table, &one, &npy, &Files::new()).unwrap();
         assert!(!exists(&second));
-        assert_eq!(results.load(&table, &one), Ok(Some(npy)));
+        assert_eq!(
+            results
+                .load(&table, &one)
+                .map(|found| found.map(|(result, _)| result)),
+            Ok(Some(npy))
+        );
         // JSON in the row with files of its own.
         let third = write(3, true);
         let embedded = third.replace("value.json", "0.npy");
         let json = Stored::Json(format!(
             r#"[{{"$plexure": "array", "file": "{embedded}"}}]"#
         ));
-        results.save(&table, &one, &json).unwrap();
-        assert_eq!(results.load(&table, &one), Ok(Some(json)));
+        results.save(&table, &one, &json, &Files::new()).unwrap();
+        assert_eq!(
+            results
+                .load(&table, &one)
+                .map(|found| found.map(|(result, _)| result)),
+            Ok(Some(json))
+        );
         let fourth = write(4, false);
         results
-            .save(&table, &two, &Stored::File(fourth.clone()))
+            .save(&table, &two, &Stored::File(fourth.clone()), &Files::new())
             .unwrap();
         let dropped = write(5, false);
         results.discard(&table, &Stored::File(dropped.clone()));
@@ -2596,10 +2694,11 @@ mod tests {
         // What is not of a result is neither read nor removed.
         std::fs::write(dir.join("mine"), "").unwrap();
         let outside = Stored::File("../mine".into());
-        results.save(&table, &one, &outside).unwrap();
+        results.save(&table, &one, &outside, &Files::new()).unwrap();
         assert!(
             results
                 .load(&table, &one)
+                .map(|found| found.map(|(result, _)| result))
                 .unwrap_err()
                 .contains("not its own")
         );
@@ -2619,9 +2718,16 @@ mod tests {
         let mut results = SqliteResults::open(&dir.join("r.sqlite3")).unwrap();
         results.prepare(&table).unwrap();
         for text in ["a", "b"] {
-            results.save(&table, &[], &self::text(text)).unwrap();
+            results
+                .save(&table, &[], &self::text(text), &Files::new())
+                .unwrap();
         }
-        assert_eq!(results.load(&table, &[]), Ok(Some(text("b"))));
+        assert_eq!(
+            results
+                .load(&table, &[])
+                .map(|found| found.map(|(result, _)| result)),
+            Ok(Some(text("b")))
+        );
         let count: i64 = results
             .connection
             .query_row(
@@ -2730,7 +2836,10 @@ mod tests {
         ];
         for (x, result) in rows.iter().enumerate() {
             let row = row(&table, &before, &x.to_string());
-            database.results.save(&table, &row, result).unwrap();
+            database
+                .results
+                .save(&table, &row, result, &Files::new())
+                .unwrap();
         }
         drop(database);
 
@@ -2753,7 +2862,7 @@ mod tests {
         let npy = Stored::Npy("AQ==".into());
         database
             .results
-            .save(&mismatched.table, &new, &npy)
+            .save(&mismatched.table, &new, &npy, &Files::new())
             .unwrap();
         drop(database);
         // It is the table of the node now.
@@ -2761,7 +2870,12 @@ mod tests {
         assert!(database.mismatched.is_empty());
         let mut table = database.tables[&NodeId(0)].clone().unwrap();
         let mut results = database.results;
-        assert_eq!(results.load(&table, &new), Ok(Some(npy)));
+        assert_eq!(
+            results
+                .load(&table, &new)
+                .map(|found| found.map(|(result, _)| result)),
+            Ok(Some(npy))
+        );
         // Without files, the folder goes too.
         std::fs::remove_file(&unnamed).unwrap();
         table.fingerprint = "other".into();
@@ -2814,7 +2928,10 @@ mod tests {
         ];
         for (x, result) in rows.iter().enumerate() {
             let row = row(&table, &old, &x.to_string());
-            database.results.save(&table, &row, result).unwrap();
+            database
+                .results
+                .save(&table, &row, result, &Files::new())
+                .unwrap();
         }
         drop(database);
         let database = opened(&new);
@@ -2926,7 +3043,10 @@ mod tests {
         let mut database = opened(&before);
         let table = database.tables[&NodeId(0)].clone().unwrap();
         let one = row(&table, &before, "1");
-        database.results.save(&table, &one, &int(1)).unwrap();
+        database
+            .results
+            .save(&table, &one, &int(1), &Files::new())
+            .unwrap();
         drop(database);
         // The same columns, but made of something else.
         let mut after = before.to_builder();
@@ -2946,7 +3066,13 @@ mod tests {
         let mismatched = database.mismatched.remove(&NodeId(0)).unwrap();
         assert_eq!(mismatched.rows, 1);
         assert_eq!(database.results.replace(&mismatched.table), Ok(1));
-        assert_eq!(database.results.load(&mismatched.table, &one), Ok(None));
+        assert_eq!(
+            database
+                .results
+                .load(&mismatched.table, &one)
+                .map(|found| found.map(|(result, _)| result)),
+            Ok(None)
+        );
         drop(database);
         let database = opened(&after);
         assert!(database.tables[&NodeId(0)].is_ok() && database.mismatched.is_empty());

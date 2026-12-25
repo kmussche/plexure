@@ -261,6 +261,7 @@ impl Follower {
             .driver
             .engine_mut()
             .follow_digests(&server.storing.digests);
+        following.driver.engine_mut().follow_files(&server.nodes);
         following
             .driver
             .engine_mut()
@@ -585,6 +586,7 @@ impl Follower {
         following.driver.engine_mut().worker_lost(Failure {
             message: format!("cannot compute in the browser: {reason}"),
             details: error.to_owned(),
+            ..Default::default()
         });
     }
 
@@ -716,6 +718,7 @@ impl Follower {
                 let failure = Failure {
                     message: format!("input `{name}`: {error}"),
                     details: format!("input `{name}` cannot be sent to the browser: {error}"),
+                    ..Default::default()
                 };
                 following.queue.pop_front();
                 following.driver.engine_mut().failed(run, failure);

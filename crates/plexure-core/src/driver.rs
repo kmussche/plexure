@@ -324,7 +324,14 @@ impl<T> Driver<T> {
         }
         for (run, message) in routed.failed {
             let details = message.clone();
-            self.engine.failed(run, Failure { message, details });
+            self.engine.failed(
+                run,
+                Failure {
+                    message,
+                    details,
+                    ..Default::default()
+                },
+            );
         }
     }
 
@@ -984,6 +991,7 @@ mod tests {
         let failure = Failure {
             message: "no".into(),
             details: "no".into(),
+            ..Default::default()
         };
         assert!(matches!(
             driver.event(Event::Failed { run, failure }, 1.0),

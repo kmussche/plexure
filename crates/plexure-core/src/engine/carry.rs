@@ -4,7 +4,7 @@
 // gives the engine what arrived.
 
 use super::{Engine, NodeState};
-use crate::cache::{DataSource, Entry, Key};
+use crate::cache::{Entry, Key, TrackedData};
 use crate::database;
 use crate::graph::{Graph, NodeId, ParamKey};
 use crate::protocol::RunId;
@@ -54,12 +54,12 @@ fn translated(old: &Graph, new: &Graph, node: NodeId, key: &Key) -> Option<Key> 
         .iter()
         .map(|(source, digest)| {
             let source = match *source {
-                DataSource::Query(node) => DataSource::Query(node_of(node)?),
-                DataSource::File(of) => DataSource::File(param(of)?),
-                DataSource::Table { table, all } => {
+                TrackedData::Query(node) => TrackedData::Query(node_of(node)?),
+                TrackedData::File(of) => TrackedData::File(param(of)?),
+                TrackedData::Table { table, all } => {
                     let name = &old.table(table)?.name;
                     let table = new.metadata().iter().find(|t| &t.name == name)?.id;
-                    DataSource::Table { table, all }
+                    TrackedData::Table { table, all }
                 }
             };
             Some((source, digest.clone()))

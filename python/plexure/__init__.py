@@ -13,7 +13,7 @@ annotated :class:`SetValue`), show arrays
 with :func:`image`, have the user enter :func:`metadata` about them (draw on them)
 and :func:`query` what was saved,
 choose how plots are drawn with :func:`plot`, :func:`display` values from
-inside a node while debugging, and declare jobs with :func:`job`, which compute (and
+inside a node while debugging, say which files a node reads with :func:`track_file`, and declare jobs with :func:`job`, which compute (and
 write the pictures of) nodes for many values of their parameters, then run
 ``plexure ui FILE.py`` or ``plexure web FILE.py``.
 
@@ -23,7 +23,6 @@ prints it, and the UI has it under Help.
 
 import json as _json
 import os as _os
-import pathlib as _pathlib
 import subprocess as _subprocess
 import sys as _sys
 
@@ -60,6 +59,7 @@ from ._plexure import (
     view,
 )
 from ._shapes import Point, Polygon, Rectangle
+from ._track import track_file
 from ._transform import transform
 from ._types import Cancelled, Parameters, Run, SetProgress, SetValue, ShouldStop
 
@@ -91,7 +91,6 @@ __all__ = [
     "clear_graph",
     "conditional",
     "display",
-    "file",
     "graph",
     "image",
     "job",
@@ -105,24 +104,11 @@ __all__ = [
     "select",
     "setter",
     "show",
+    "track_file",
     "transform",
     "version",
     "view",
 ]
-
-
-def file(path: str | _os.PathLike[str]) -> Parameter[_pathlib.Path]:
-    """A file a node reads: ``bind(path=plexure.file("data.csv"))``.
-
-    It is a :class:`Parameter` of type ``pathlib.Path`` called after the file, with
-    it as its default, so it can be pointed at another file. The node is computed
-    again when the file changes, as for every ``pathlib.Path`` which names one.
-    Relative paths are relative to where Plexure was started. For several nodes
-    reading one file, call this once and bind them all to what it returns.
-    """
-    return Parameter[_pathlib.Path](
-        _os.fspath(path), default=_pathlib.Path(path), path_type="file"
-    )
 
 
 def graph() -> dict:

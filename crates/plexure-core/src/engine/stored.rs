@@ -3,10 +3,11 @@
 //! the reading and writing of rows. The engine decides when; what it would do to
 //! the rest (warnings, nodes to compute again) it is told.
 
+use super::stamps::Stamps;
 use crate::cache::Key;
 use crate::database::{self, Database, ResultType, Stored as Value};
 use crate::graph::NodeId;
-use crate::protocol::{QueryData, RunId, StoreTo, Written};
+use crate::protocol::{Files, Output, QueryData, RunId, StoreTo, Written};
 use crate::select::{self, CellValue};
 use crate::state::StoredTable;
 use crate::table::{Column, MAX_PAGE, Page, PageQuery, Rows, TableInfo};
@@ -270,7 +271,7 @@ impl Stored {
         run: RunId,
         node: NodeId,
         key: &Key,
-        mismatch: bool,
+        output: &Output,
         value: Option<Written>,
     ) -> (Option<String>, bool) {
         let Some(database) = self.database.as_mut() else {
@@ -285,7 +286,7 @@ impl Stored {
             self.discard(node, value);
             return (None, false);
         }
-        let row = if mismatch {
+        let row = if output.mismatch {
             Err("the result does not match the annotation".to_owned())
         } else {
             table.row(key)
@@ -305,7 +306,7 @@ impl Stored {
                 return (Some(format!("not stored: {why}")), false);
             }
         };
-        if let Err(error) = database.results.save(table, &row, &result) {
+        if let Err(error) = database.results.save(table, &row, &result, &output.files) {
             database.results.discard(table, &result);
             return (Some(format!("cannot write the database: {error}")), false);
         }
@@ -316,8 +317,14 @@ impl Stored {
     }
 
     /// What the database has for the current values of `node`, as the worker takes
-    /// it; each key is only asked for once. Why it could not be read, if so.
-    pub(super) fn load(&mut self, node: NodeId, key: &Key) -> (Option<Written>, Option<String>) {
+    /// it, with the files it was computed from, which are to be as `stamps` says;
+    /// each key is only asked for once. Why it could not be read, if so.
+    pub(super) fn load(
+        &mut self,
+        node: NodeId,
+        key: &Key,
+        stamps: &Stamps,
+    ) -> (Option<(Written, Files)>, Option<String>) {
         let Some(database) = self.database.as_mut() else {
             return (None, None);
         };
@@ -333,13 +340,15 @@ impl Stored {
                 .results
                 .load(table, &row)
                 .and_then(|found| {
-                    let written = |result| {
-                        Ok(match result {
+                    let found = found.filter(|(_, files)| stamps.hold(files));
+                    let written = |(result, files)| {
+                        let written = match result {
                             Value::Value(cell) => Written::Value(table.text(&cell)?),
                             Value::File(path) => Written::File(path),
                             Value::Npy(data) => Written::Npy(data),
                             Value::Json(text) => Written::Json(text),
-                        })
+                        };
+                        Ok((written, files))
                     };
                     found.map(written).transpose()
                 })

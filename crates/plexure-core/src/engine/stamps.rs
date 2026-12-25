@@ -1,15 +1,23 @@
 // The files results were computed from: of each path a parameter has as its
-// value, what told it apart when it was last looked at. The engine does not
+// value, and of each a run said it reads, what told it apart when it was last
+// looked at. The engine does not
 // read the disk itself; it is given something which does.
 
+use crate::protocol::Files;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 /// Tells apart what a file is now from what it was.
 pub trait FileStamps: Send {
-    /// `None` if `path` is not a file which can be looked at.
+    /// `None` if there is no file or directory at `path` which can be looked at.
+    /// That of a directory starts with [`DIRECTORY`]. The worker makes the same
+    /// ones (`plexure/_track.py`).
     fn stamp(&self, path: &str) -> Option<String>;
 }
+
+/// What the stamps of directories start with, which say when an entry was last
+/// added or removed.
+pub const DIRECTORY: &str = "dir:";
 
 /// How often in a row a file may change while what reads it is computed, before
 /// computing again for that is given up: a node which writes the file it takes
@@ -28,6 +36,9 @@ pub(super) struct Stamps {
     /// Looked at when first asked for, and by [`Self::refresh`] after that.
     known: RefCell<BTreeMap<String, Option<String>>>,
     during_runs: BTreeMap<String, u32>,
+    /// Of an engine which cannot look at the disk: what another says of the files
+    /// the results it takes were computed from.
+    followed: Files,
 }
 
 impl Stamps {
@@ -36,8 +47,13 @@ impl Stamps {
         self.known.get_mut().clear();
     }
 
-    /// The stamp of the file at `path`, if there is one.
+    /// The stamp of the file at `path`, if there is one: not of a directory.
     pub(super) fn of(&self, path: &str) -> Option<String> {
+        self.now(path).filter(|stamp| !stamp.starts_with(DIRECTORY))
+    }
+
+    /// The stamp of what is at `path`, which is looked at again from now on.
+    fn now(&self, path: &str) -> Option<String> {
         let source = self.source.as_ref()?;
         let mut known = self.known.borrow_mut();
         if let Some(stamp) = known.get(path) {
@@ -46,6 +62,28 @@ impl Stamps {
         let stamp = source.stamp(path);
         known.insert(path.to_owned(), stamp.clone());
         stamp
+    }
+
+    /// Whether `files` are as they were: what was computed from them holds.
+    pub(super) fn hold(&self, files: &Files) -> bool {
+        self.changed_of(files).is_empty()
+    }
+
+    /// Those of `files` which are not as they were.
+    pub(super) fn changed_of(&self, files: &Files) -> Vec<String> {
+        let changed = |(path, stamp): (&String, &Option<String>)| {
+            let same = match self.source {
+                Some(_) => self.now(path) == *stamp,
+                None => self.followed.get(path) == Some(stamp),
+            };
+            (!same).then(|| path.clone())
+        };
+        files.iter().filter_map(changed).collect()
+    }
+
+    /// Takes what another engine says of files.
+    pub(super) fn follow(&mut self, files: Files) {
+        self.followed = files;
     }
 
     /// Looks at the files again; the paths of those which are not as before.

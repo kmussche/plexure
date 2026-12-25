@@ -65,12 +65,14 @@ pub struct Key {
     /// A digest of the stored results of each node in [`Graph::history_set`], and
     /// of the tables of metadata in [`Graph::table_set`]; the stamps of the
     /// files which parameters upstream name.
-    pub data: Vec<(DataSource, String)>,
+    pub data: Vec<(TrackedData, String)>,
 }
 
-/// Data besides parameters that results are computed from.
+/// What besides the values of parameters a result depends on, of its node or of
+/// anything upstream of it, and which is known before it is computed. The files
+/// a run says it reads ([`crate::protocol::Files`]) are known only after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DataSource {
+pub enum TrackedData {
     Query(NodeId),
     Table { table: MetadataId, all: bool },
     /// The file a parameter of a path names.
@@ -150,12 +152,13 @@ impl Cache {
         None
     }
 
-    /// Whether there is a result for `key` (see [`Self::get`]), which stays
-    /// as it is in the order of eviction.
-    pub fn peek(&self, key: &Key, dark: bool) -> bool {
+    /// The result for `key` as [`Self::get`] has it, which stays as it is in the
+    /// order of eviction.
+    pub fn peek(&self, key: &Key, dark: bool) -> Option<&Entry> {
         [None, Some(dark)]
             .into_iter()
-            .any(|theme| self.entries.contains_key(&(key.clone(), theme)))
+            .find_map(|theme| self.entries.get(&(key.clone(), theme)))
+            .map(|(_, entry)| entry)
     }
 
     /// Keeps a result, at most `size` of them. A newer result for the same key

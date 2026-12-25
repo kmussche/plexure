@@ -7,7 +7,7 @@ use crate::cache::Key;
 use crate::graph::{Graph, NodeId};
 use crate::history::{Outcome, RunParam};
 use crate::progress::Tracker;
-use crate::protocol::{Request, RunId};
+use crate::protocol::{Files, Request, RunId};
 use std::collections::BTreeMap;
 
 /// A run that has not finished yet.
@@ -25,6 +25,9 @@ pub struct Active {
     pub(super) key: Option<Key>,
     /// Its result is not to be stored, as one computed later replaces it.
     pub(super) discard: bool,
+    /// The files of the results it takes, or of the stored one it loads (see
+    /// [`crate::protocol::Output::files`]).
+    pub(super) files: Files,
     /// It only takes the result from the database.
     pub(super) loading: bool,
     /// What the worker keeps what it displays as, if that is kept.
@@ -126,6 +129,7 @@ impl Runs {
                 dark,
                 key,
                 discard: false,
+                files: Files::new(),
                 loading,
                 debug,
                 cancelling: false,
@@ -197,6 +201,13 @@ impl Runs {
         if let Some(active) = self.active.get_mut(&run) {
             active.context = context;
             active.hidden = hidden;
+        }
+    }
+
+    /// Notes the files what a run is given was computed from.
+    pub(super) fn takes_files(&mut self, run: RunId, files: Files) {
+        if let Some(active) = self.active.get_mut(&run) {
+            active.files = files;
         }
     }
 
