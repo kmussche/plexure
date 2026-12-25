@@ -12,12 +12,12 @@ publish.workspace = true
 ui = [ "dep:plexure-ui", "dep:egui" ]
 
 [dependencies]
-egui = { version = "0.37.0", default-features = false, optional = true }
+egui = { version = "0.38.1", default-features = false, optional = true }
 plexure-core.workspace = true
 plexure-ui = { workspace = true, optional = true }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 
 [dev-dependencies]
-egui_kittest = { version = "0.37.0", features = ["eframe"] }
+egui_kittest = { version = "0.38.1", features = ["eframe"] }
 plexure-ui = { workspace = true, features = [ "testing" ] }

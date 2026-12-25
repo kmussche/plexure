@@ -15,7 +15,7 @@ use plexure_core::database::{
 use plexure_core::journal::{JournalChange, Note};
 use plexure_core::protocol::Files;
 use plexure_core::{Database, Graph, Job, MetadataId, RecentValues, Results, SavedScopes};
-use rusqlite::types::{ToSqlOutput, Value, ValueRef};
+use rusqlite::types::{Assign, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, ToSql, TransactionBehavior, params_from_iter};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -153,18 +153,23 @@ fn quote(name: &str) -> String {
 
 struct Sql<'a>(&'a Cell);
 
-fn sql_value(cell: &Cell) -> ToSqlOutput<'_> {
+fn sql_value(cell: &Cell) -> Value {
     match cell {
-        Cell::Int(number) => ToSqlOutput::Owned(Value::Integer(*number)),
-        Cell::Real(number) => ToSqlOutput::Owned(Value::Real(*number)),
-        Cell::Text(text) => ToSqlOutput::Borrowed(ValueRef::Text(text.as_bytes())),
-        Cell::Null => ToSqlOutput::Owned(Value::Null),
+        Cell::Int(number) => Value::Integer(*number),
+        Cell::Real(number) => Value::Real(*number),
+        Cell::Text(text) => Value::Text(text.clone()),
+        Cell::Null => Value::Null,
     }
 }
 
 impl ToSql for Sql<'_> {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(sql_value(self.0))
+    fn to_sql(&self, to: Assign<'_>) -> rusqlite::Result<()> {
+        match self.0 {
+            Cell::Int(number) => number.to_sql(to),
+            Cell::Real(number) => number.to_sql(to),
+            Cell::Text(text) => text.to_sql(to),
+            Cell::Null => Value::Null.to_sql(to),
+        }
     }
 }
 
@@ -424,8 +429,8 @@ impl SqliteResults {
         files: &Files,
     ) -> Result<(), String> {
         let name = quote(&table.name);
-        let mut values: Vec<ToSqlOutput<'_>> = row.iter().map(sql_value).collect();
-        let text = |text: &str| ToSqlOutput::Owned(Value::Text(text.to_owned()));
+        let mut values: Vec<Value> = row.iter().map(sql_value).collect();
+        let text = |text: &str| Value::Text(text.to_owned());
         // In the order of [`Table::result_columns`].
         match result {
             Stored::Value(cell) => values.push(sql_value(cell)),
@@ -433,7 +438,7 @@ impl SqliteResults {
             Stored::Json(json) => values.extend([text("json"), text(json)]),
             Stored::Npy(data) => {
                 let data = BASE64.decode(data).map_err(|e| e.to_string())?;
-                values.extend([text("npy"), ToSqlOutput::Owned(Value::Blob(data))]);
+                values.extend([text("npy"), Value::Blob(data)]);
             }
         }
         if table.files {
@@ -1043,25 +1048,16 @@ impl SqliteResults {
     fn record_values(
         table: &annotations::Table,
         row: &annotations::Row,
-    ) -> Result<Vec<ToSqlOutput<'static>>, String> {
+    ) -> Result<Vec<Value>, String> {
         let index = row.index.and_then(|i| i64::try_from(i).ok());
-        let integer = |n: Option<i64>| ToSqlOutput::Owned(n.map_or(Value::Null, Value::Integer));
+        let integer = |n: Option<i64>| n.map_or(Value::Null, Value::Integer);
         let shape = table.cells(row.shape.as_ref(), &row.values)?;
-        let owned = |cell: &Cell| {
-            ToSqlOutput::Owned(match cell {
-                Cell::Int(number) => Value::Integer(*number),
-                Cell::Real(number) => Value::Real(*number),
-                Cell::Text(text) => Value::Text(text.clone()),
-                Cell::Null => Value::Null,
-            })
-        };
-        let mut values: Vec<ToSqlOutput<'static>> = row.key.iter().map(owned).collect();
+        let mut values: Vec<Value> = row.key.iter().map(sql_value).collect();
         values.push(integer(index));
-        let null = ToSqlOutput::Owned(Value::Null);
         values.extend(
             shape
                 .iter()
-                .map(|c| c.as_ref().map_or_else(|| null.clone(), owned)),
+                .map(|c| c.as_ref().map_or(Value::Null, sql_value)),
         );
         Ok(values)
     }
@@ -1105,7 +1101,7 @@ impl Results for SqliteResults {
         table: &annotations::Table,
         draft: &annotations::Draft,
     ) -> Result<i64, String> {
-        let integer = |n: Option<i64>| ToSqlOutput::Owned(n.map_or(Value::Null, Value::Integer));
+        let integer = |n: Option<i64>| n.map_or(Value::Null, Value::Integer);
         let mut values = vec![
             integer(draft.replaces),
             integer(Some(i64::from(draft.deleted))),
@@ -1191,7 +1187,7 @@ impl Results for SqliteResults {
                     }
                     (Some(id), false) => {
                         let mut values = Self::record_values(table, &draft.row)?;
-                        values.push(ToSqlOutput::Owned(Value::Integer(id)));
+                        values.push(Value::Integer(id));
                         let done = transaction
                             .execute(&update, params_from_iter(values))
                             .map_err(sql)?;

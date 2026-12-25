@@ -12,7 +12,12 @@ const SIZE: u32 = 96;
 fn render(letters: Color32) -> Option<ColorImage> {
     let [r, g, b, _] = letters.to_array();
     let svg = SVG.replace("#000000", &format!("#{r:02x}{g:02x}{b:02x}"));
-    let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
+    let tree = usvg::Tree::from_str(
+        &svg,
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .ok()?;
     let mut pixmap = tiny_skia::Pixmap::new(SIZE, SIZE)?;
     let scale = SIZE as f32 / tree.size().width();
     let transform = tiny_skia::Transform::from_scale(scale, scale);
@@ -43,7 +48,7 @@ mod tests {
     #[test]
     fn draws_the_letters_in_the_given_color_and_the_badge_in_purple() {
         let image = render(Color32::from_rgb(0, 200, 0)).unwrap();
-        let has = |color| image.pixels.contains(&color);
+        let has = |color| image.pixels().contains(&color);
         assert!(has(Color32::from_rgb(0, 200, 0)));
         assert!(has(Color32::from_rgb(0x65, 0x4f, 0xf0)));
         assert!(!has(Color32::BLACK));

@@ -577,7 +577,7 @@ impl Live {
         };
         // Its own size in points, so that it is only stretched while the next one,
         // for another size, is on its way.
-        let [width, height] = texture.size();
+        let [width, height] = texture.resolution();
         let points = if drawn.width == size.width && drawn.height == size.height {
             egui::vec2(width as f32, height as f32) / drawn.scale
         } else {

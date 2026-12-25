@@ -12,20 +12,20 @@ publish.workspace = true
 testing = [ "dep:egui_kittest" ]
 
 [dependencies]
-egui_kittest = { version = "0.37.0", features = ["eframe"], optional = true }
-eframe = { version = "0.37.0", default-features = false }
+egui_kittest = { version = "0.38.1", features = ["eframe"], optional = true }
+eframe = { version = "0.38.1", default-features = false }
 # The emoji fonts have the icons of buttons.
-egui = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
-egui_commonmark = { version = "0.26", default-features = false, features = ["regex"] }
-egui_dock = { version = "0.22", features = ["serde"] }
+egui = { version = "0.38.1", default-features = false, features = ["monochrome_emoji_fonts"] }
+egui_commonmark = { version = "0.27", default-features = false, features = ["regex"] }
+egui_dock = { version = "0.23", features = ["serde"] }
 plexure-core.workspace = true
-resvg = { version = "0.50", default-features = false, features = ["raster-images"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 jiff.workspace = true
 
 [dev-dependencies]
-egui_kittest = { version = "0.37.0", features = ["eframe"] }
+egui_kittest = { version = "0.38.1", features = ["eframe"] }
 
 # The browser is asked for the zone times of day are written in.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]

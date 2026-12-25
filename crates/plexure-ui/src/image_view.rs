@@ -196,7 +196,11 @@ impl Content {
                 textures: Vec::new(),
             }),
             ImageContent::Svg { svg } => {
-                let tree = usvg::Tree::from_str(&svg, &usvg::Options::default())
+                let tree = usvg::Tree::from_str(
+                    &svg,
+                    &usvg::Options::default(),
+                    &usvg::Resolvers::default(),
+                )
                     .map_err(|e| format!("cannot read the SVG: {e}"))?;
                 Ok(Self::Svg(Box::new(Svg { tree, drawn: None })))
             }

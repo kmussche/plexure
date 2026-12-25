@@ -9303,7 +9303,9 @@ fn empty_spot(app: &PlexureApp) -> egui::Pos2 {
     let boxes = boxes_of(app);
     for i in 0..40 {
         for j in 0..40 {
-            let at = view.min + view.size() * egui::vec2(i as f32 / 40.0, j as f32 / 40.0);
+            // Not on the edge of the view, which rounding may put outside of it.
+            let part = egui::vec2(i as f32 + 0.5, j as f32 + 0.5) / 40.0;
+            let at = view.min + view.size() * part;
             if boxes.iter().all(|b| !b.expand(30.0).contains(at)) {
                 return at;
             }
@@ -9868,7 +9870,7 @@ fn the_picture_of_a_tab_is_copied_at_its_own_resolution() {
     let shown = harness.state().shown_images()[0].clone();
     harness.get_by_label("copy image of img").click();
     let picture = copied_picture(&mut harness);
-    assert_eq!(picture.size, shown.size.map(|n| n as usize));
+    assert_eq!(picture.resolution(), shown.size.map(|n| n as usize));
 }
 
 #[test]
@@ -9878,7 +9880,7 @@ fn an_interactive_plot_is_copied() {
     harness.get_by_label("copy image of plot").click();
     let picture = copied_picture(&mut harness);
     let ppp = harness.ctx.pixels_per_point();
-    assert!((picture.size[0] as f32 - shown.view.width() * ppp).abs() <= 1.0);
+    assert!((picture.resolution()[0] as f32 - shown.view.width() * ppp).abs() <= 1.0);
 }
 
 #[test]
@@ -9889,7 +9891,7 @@ fn an_svg_plot_is_copied_as_pixels() {
     harness.get_by_label("copy image of plot").click();
     let picture = copied_picture(&mut harness);
     // Twice its own size.
-    assert_eq!(picture.size, shown.size.map(|n| 2 * n as usize));
+    assert_eq!(picture.resolution(), shown.size.map(|n| 2 * n as usize));
 }
 
 #[test]

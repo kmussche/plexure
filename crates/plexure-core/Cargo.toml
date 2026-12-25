@@ -11,5 +11,5 @@ publish.workspace = true
 base64 = "0.23.1"
 jiff.workspace = true
 nucleo-matcher = { version = "0.3.1", default-features = false, features = ["unicode-normalization", "unicode-casefold"] }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = "1.0.154"
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = "1.0.157"
