@@ -15,7 +15,9 @@ def test_version():
 
 
 def test_track_file_returns_the_path_outside_a_node():
-    assert plexure.track_file("data/table.csv") == pathlib.Path("data/table.csv")
+    path = pathlib.Path("data/table.csv")
+    assert plexure.track_file("data/table.csv") == path
+    assert plexure.track_file(path, watch=False) == path
 
 
 def test_a_node_is_tracked_by_value_if_that_can_be_compared():

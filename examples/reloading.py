@@ -16,6 +16,8 @@ Choose "Reload automatically" in the session settings (⚙) and save this file:
    later) only when its own code changes.
 5. `functions` is tracked by value: it looks at this file again on every change, but
    the slow `described` only runs when a function was added, removed or renamed.
+6. `words` does not watch the file: its result stays, marked as outdated, until you
+   press Recompute (🔄) or reload.
 """
 
 import datetime
@@ -47,6 +49,12 @@ def functions() -> list:
 def described(names: list) -> str:
     time.sleep(1)
     return f"{len(names)} functions, the longest name is {max(names, key=len)}"
+
+
+@plexure.node(cache=True)
+def words() -> int:
+    time.sleep(1)
+    return len(plexure.track_file(__file__, watch=False).read_text().split())
 
 
 @plexure.node(pure=False)

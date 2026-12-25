@@ -5743,6 +5743,64 @@ fn long_runs_show_progress_and_can_be_cancelled() {
     assert!(has(&harness, "cancelling…"));
 }
 
+/// Every file, written that many times.
+struct Written(std::sync::Arc<std::sync::atomic::AtomicU32>);
+
+impl plexure_core::FileStamps for Written {
+    fn stamp(&self, _: &str) -> Option<String> {
+        Some(
+            self.0
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .to_string(),
+        )
+    }
+}
+
+#[test]
+fn a_result_older_than_a_file_which_is_not_watched_is_marked_as_outdated() {
+    let mut g = GraphBuilder::new();
+    let slow = g.add_node("slow", None, vec![], "dict").unwrap();
+    g.nodes[slow.0].displayable = true;
+    let (mock, mut harness) = connected(g.build().unwrap());
+    let written = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        s.engine.set_file_stamps(Box::new(Written(written.clone())));
+        let output = Output {
+            text: "{}".into(),
+            ty: "dict".into(),
+            tree: true,
+            files: plexure_core::protocol::Files {
+                unwatched: [("/log".into(), Some("0".into()))].into(),
+                ..Default::default()
+            },
+            ..Output::default()
+        };
+        s.engine.done(run, output);
+    });
+    steps(&mut harness);
+    harness.get_by_label("show value of slow").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    let outdated = "`/log` changed since";
+    assert!(!has(&harness, "details of slow, with warnings"));
+    harness.get_by_label("recompute in slow").hover();
+    steps(&mut harness);
+    assert!(harness.query_by_label_contains(outdated).is_none());
+
+    written.store(1, std::sync::atomic::Ordering::Relaxed);
+    mock.update(|s| assert!(s.engine.check_files()));
+    steps(&mut harness);
+    // In the tab, whose result stays.
+    harness.get_by_label_contains(outdated);
+    // And in the outputs.
+    open_details(&mut harness, "slow, with warnings");
+    assert!(harness.query_all_by_label_contains(outdated).count() > 0);
+    harness.get_by_label("recompute slow").click();
+    steps(&mut harness);
+    assert_eq!(mock.calls().last().unwrap(), "recompute 0");
+}
+
 #[test]
 fn a_tab_without_values_has_recompute_and_confirm() {
     let mut g = GraphBuilder::new();

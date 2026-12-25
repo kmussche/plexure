@@ -276,6 +276,7 @@ impl Mock {
             params: state.engine.params(),
             nodes: state.engine.node_states().to_vec(),
             cached: state.engine.cached(),
+            unwatched: state.engine.unwatched_files(),
             flushes: state.engine.flushes().clone(),
             disabled_nodes: state.engine.disabled_nodes().clone(),
             displays: state.engine.displays(),

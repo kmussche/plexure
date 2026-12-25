@@ -19,8 +19,8 @@ use crate::graph::{
 };
 use crate::history::{Outcome, RunContext, RunParam};
 use crate::protocol::{
-    AnnotationForm, Arg, Digest, Displayed, Failure, Files, Output, ParamArg, Request, RunId,
-    StoreTo, Written,
+    AnnotationForm, Arg, Digest, Displayed, Failure, FileStates, Files, Output, ParamArg, Request,
+    RunId, StoreTo, Written,
 };
 use crate::table::is_dataframe;
 
@@ -2586,27 +2586,32 @@ impl Engine {
     }
 
     /// Takes from the states of the server's nodes what their files are like, as
-    /// a [`Place::Browser`] engine does not see them.
-    pub fn follow_files(&mut self, states: &[NodeState]) {
-        let files = states.iter().flat_map(files_of);
-        self.stamps
-            .follow(files.map(|(p, s)| (p.clone(), s.clone())).collect());
+    /// a [`Place::Browser`] engine does not see them;
+    /// `unwatched` is what its [`Self::unwatched_files`] are.
+    pub fn follow_files(&mut self, states: &[NodeState], unwatched: &FileStates) {
+        let mut files = FileStates::new();
+        for state in states {
+            files.extend(files_of(state).watched.clone());
+        }
+        files.extend(unwatched.clone());
+        self.stamps.follow(files);
     }
 
-    /// The files of the results `node` takes in `context`, also of one which
-    /// decides what it is given.
+    /// The files of the results `node` takes in `context`.
     fn taken_files(&self, context: ContextId, node: NodeId) -> Files {
         let mut files = Files::new();
-        let mut take = |context, from: NodeId| {
-            // Only what it returned counts.
-            if self.graph.nodes()[from.0].by_value {
-                return;
-            }
+        for (context, from) in self.taken_from(context, node) {
             let state = self.instances.state_in(context, from);
-            for (path, stamp) in files_of(state) {
-                files.entry(path.clone()).or_insert_with(|| stamp.clone());
-            }
-        };
+            self.stamps.merge(&mut files, files_of(state));
+        }
+        files
+    }
+
+    /// The nodes whose results `node` takes in `context`, each with the context it
+    /// takes it from, also one which decides what it is given. Not those tracked by
+    /// value: only what they returned counts.
+    fn taken_from(&self, context: ContextId, node: NodeId) -> Vec<(ContextId, NodeId)> {
+        let mut found = Vec::new();
         let inputs = &self.chosen.graph(context).nodes()[node.0].inputs;
         for (i, input) in inputs.iter().enumerate() {
             match &input.binding {
@@ -2615,34 +2620,74 @@ impl Engine {
                         None => Some(context),
                         Some(overrides) => self.contexts.hidden(context, &overrides),
                     };
-                    if let Some(source) = source {
-                        take(source, *from);
-                    }
+                    found.extend(source.map(|source| (source, *from)));
                 }
                 Binding::Conditional(conditional) => {
-                    if let Some(decider) = conditional.by_node {
-                        take(context, decider);
-                    }
+                    found.extend(conditional.by_node.map(|decider| (context, decider)));
                     if let Feed::Binding(Binding::Node { node: from }) =
                         self.branch(context, node, i, conditional)
                     {
-                        take(context, from);
+                        found.push((context, from));
                     }
                 }
                 _ => {}
             }
         }
-        files
+        found.retain(|(_, from)| !self.graph.nodes()[from.0].by_value);
+        found
+    }
+
+    /// Lets go of the results upstream of `node` in `context` which are of
+    /// unwatched files as they no longer are, in every context which has them, so
+    /// that they are computed again too.
+    fn let_go_of_outdated(&mut self, context: ContextId, node: NodeId) {
+        let mut seen = HashSet::new();
+        let mut todo = vec![(context, node)];
+        let mut outdated = Vec::new();
+        while let Some((context, node)) = todo.pop() {
+            for (context, from) in self.taken_from(context, node) {
+                let files = files_of(self.instances.state_in(context, from));
+                // What is computed from an outdated result is outdated.
+                if !self.stamps.changed_of(&files.unwatched).is_empty()
+                    && seen.insert((context, from))
+                {
+                    outdated.extend(self.instances.instance_in(context, from).cloned());
+                    todo.push((context, from));
+                }
+            }
+        }
+        for instance in outdated {
+            for context in self.instances.resolving(&instance) {
+                self.let_go(context, self.with_downstream(context, instance.node));
+            }
+        }
+    }
+
+    /// How the unwatched files (`track_file(path, watch=False)`) are now which there
+    /// are results of: a result which has another stamp of one is outdated.
+    pub fn unwatched_files(&self) -> FileStates {
+        let mut found = FileStates::new();
+        for context in self.contexts.ids() {
+            for node in self.graph.nodes() {
+                let files = files_of(self.instances.state_in(context, node.id));
+                for path in files.unwatched.keys() {
+                    if !found.contains_key(path) {
+                        found.insert(path.clone(), self.stamps.now(path));
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// Whether `files`, which the result of a run is of, changed meanwhile, so that
     /// it is to be computed again. Not for ever: a node may write what it reads.
     fn read_outdated(&mut self, active: &Active, files: &Files) -> bool {
-        let changed = self.stamps.changed_of(files);
         // What is stored is not found again, but computed.
         if active.loading {
-            return !changed.is_empty();
+            return !self.stamps.hold(files);
         }
+        let changed = self.stamps.changed_of(&files.watched);
         let mut again = false;
         for path in changed {
             if self.stamps.recompute(&path, true) {
@@ -2654,10 +2699,21 @@ impl Engine {
         again
     }
 
+    /// The files a run which read `own` depends on, with those of what it took.
+    fn with_taken(&self, active: &Active, own: Files) -> Files {
+        let mut files = own;
+        self.stamps.merge(&mut files, &active.files);
+        files
+    }
+
     /// Looks at the files again which parameters name or runs read, and computes
-    /// what was computed from one which changed. Says whether any did.
+    /// what was computed from one which changed. Says whether that changed anything:
+    /// a file which is not watched may be written to all the time, but a result is
+    /// outdated only once.
     pub fn check_files(&mut self) -> bool {
+        let outdated = self.outdated();
         let changed = self.stamps.refresh();
+        let mut acted = false;
         for path in &changed {
             let found: Vec<_> = self
                 .contexts
@@ -2678,9 +2734,9 @@ impl Engine {
                     // Those which read it, and all which take from them.
                     let reading = graph.nodes().iter().filter(|node| {
                         let state = self.instances.state_in(context, node.id);
-                        files_of(state).get(path).is_some_and(|stamp| {
-                            let files = Files::from([(path.clone(), stamp.clone())]);
-                            !self.stamps.hold(&files)
+                        files_of(state).watched.get(path).is_some_and(|stamp| {
+                            let file = FileStates::from([(path.clone(), stamp.clone())]);
+                            !self.stamps.changed_of(&file).is_empty()
                         })
                     });
                     for node in reading {
@@ -2695,6 +2751,7 @@ impl Engine {
             if found.is_empty() {
                 continue;
             }
+            acted = true;
             let underway = found.iter().any(|(_, nodes)| {
                 (self.runs.active()).any(|run| !run.stale && nodes.contains(&run.node))
             });
@@ -2711,7 +2768,22 @@ impl Engine {
         if !changed.is_empty() {
             self.schedule();
         }
-        !changed.is_empty()
+        acted || self.outdated() != outdated
+    }
+
+    /// The results of unwatched files as they no longer are.
+    fn outdated(&self) -> BTreeSet<(ContextId, NodeId)> {
+        let of_context = |context| {
+            let nodes = self.graph.nodes().iter().map(|node| node.id);
+            nodes.filter(move |&node| {
+                let files = files_of(self.instances.state_in(context, node));
+                !self.stamps.changed_of(&files.unwatched).is_empty()
+            })
+        };
+        let contexts = self.contexts.ids().into_iter();
+        contexts
+            .flat_map(|context| of_context(context).map(move |node| (context, node)))
+            .collect()
     }
 
     /// Has the worker drop those of `runs` which are neither shown nor stored.
@@ -2996,6 +3068,7 @@ impl Engine {
                 found.push((other, owned));
             }
         }
+        self.let_go_of_outdated(context, node);
         for (context, nodes) in found {
             self.invalidate_in(context, nodes);
         }
@@ -3093,7 +3166,7 @@ impl Engine {
         // What acts does not act again because a file changed.
         let acts = self.graph.node(active.node).is_some_and(|n| n.confirm);
         if !acts {
-            output.files = with_taken(&active, own);
+            output.files = self.with_taken(&active, own);
         }
         let reread = !active.stale && self.read_outdated(&active, &output.files);
         let mut unused = vec![run];
@@ -3202,7 +3275,7 @@ impl Engine {
             let own = std::mem::take(&mut failure.files);
             // What acts does not act again because a file changed.
             if self.graph.node(active.node).is_some_and(|n| !n.confirm) {
-                failure.files = with_taken(&active, own);
+                failure.files = self.with_taken(&active, own);
             }
             let reread = !active.stale && self.read_outdated(&active, &failure.files);
             self.end(
@@ -4560,16 +4633,28 @@ fn files_of(state: &NodeState) -> &Files {
     }
 }
 
-/// The files a run which read `own` depends on, with those of what it took: these
-/// say what a file was like first.
-fn with_taken(active: &Active, own: Files) -> Files {
-    let mut files = own;
-    files.extend(active.files.clone());
-    files
-}
-
 fn keeps_changing(path: &str) -> String {
     format!("`{path}` keeps changing while it is read: not computed again for that")
+}
+
+impl NodeState {
+    /// The unwatched files the result was computed from which changed since, given
+    /// what they are `now` ([`Engine::unwatched_files`]): it is outdated.
+    pub fn outdated_by(&self, now: &FileStates) -> Vec<&str> {
+        files_of(self).changed_unwatched(now)
+    }
+
+    /// Why the result is outdated, if it is.
+    pub fn outdated(&self, now: &FileStates) -> Option<String> {
+        let changed = self.outdated_by(now);
+        (!changed.is_empty()).then(|| {
+            let files: Vec<String> = changed.iter().map(|path| format!("`{path}`")).collect();
+            format!(
+                "The result is outdated: {} changed since. Recompute to use it as it is now.",
+                files.join(", ")
+            )
+        })
+    }
 }
 
 /// How much is done for an instance in a state which a context gives it: one

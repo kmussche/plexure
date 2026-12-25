@@ -1400,6 +1400,14 @@ fn entry_button(compact: bool, icon: &str, text: &str) -> egui::Button<'static> 
     }
 }
 
+/// `button` in the warning color: there is a reason to press it.
+pub(crate) fn highlighted(ui: &Ui, button: egui::Button<'static>) -> egui::Button<'static> {
+    let color = ui.visuals().warn_fg_color;
+    button
+        .fill(crate::highlight::tint(color))
+        .stroke(Stroke::new(1.5, color))
+}
+
 fn recompute_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool) {
     let Some(node) = app.snapshot.graph.node(id) else {
         return;
@@ -1415,13 +1423,14 @@ fn recompute_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool
                 | NodeState::Disabled { .. }
         )
     );
-    let clicked = menu_entry(
-        ui,
-        computable && app.can_compute(id),
-        entry_button(compact, icons::RECOMPUTE, "Recompute"),
-        &label,
-        "Recompute: this node and what depends on it, without using stored results",
-    );
+    let mut button = entry_button(compact, icons::RECOMPUTE, "Recompute");
+    let mut hint =
+        "Recompute: this node and what depends on it, without using stored results".to_owned();
+    if let Some(why) = app.outdated_in(id, app.panel_context()) {
+        button = highlighted(ui, button);
+        hint = why;
+    }
+    let clicked = menu_entry(ui, computable && app.can_compute(id), button, &label, &hint);
     let context = panel_context(app);
     if clicked && let Some(backend) = &mut app.backend {
         backend.send(ui.ctx(), UiAction::Recompute { node: id, context });
@@ -1611,6 +1620,7 @@ fn warnings(app: &PlexureApp, id: NodeId) -> Vec<String> {
         warnings.push(warning);
     }
     warnings.extend(app.snapshot.storing.warnings.get(&id).cloned());
+    warnings.extend(app.outdated_in(id, app.panel_context()));
     if app.debugged_in(app.panel_context(), &node.name) && node.storage.any() {
         warnings.push(
             "Debug display is on: the results of this node are neither taken from \

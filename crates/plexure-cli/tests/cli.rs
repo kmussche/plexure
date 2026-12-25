@@ -813,6 +813,50 @@ fn a_file_a_node_says_it_reads_is_part_of_what_its_results_depend_on() {
 }
 
 #[test]
+fn a_file_which_is_not_watched_only_marks_results_as_outdated() {
+    let path = script(
+        "import pathlib\nimport plexure\n\nHERE = pathlib.Path(__file__).parent\n\n\
+         @plexure.node()\ndef read() -> str:\n    \
+         return plexure.track_file(HERE / 'log', watch=False).read_text()\n\n\
+         @plexure.node(persist=True, version='auto')\n@plexure.bind(text=read)\n\
+         def length(text: str) -> int:\n    return len(text)\n",
+    );
+    let log = path.with_file_name("log");
+    std::fs::write(&log, "one").unwrap();
+    let database = path.with_file_name("results.sqlite3");
+    let open = || Session::new(source(path.clone()).with_database(Some(database.clone())));
+    let done = |s: &Snapshot, text: &str| matches!(node(s, "length"), NodeState::Done { output, .. } if output.text == text);
+    let outdated = |s: &Snapshot| node(s, "length").outdated(&s.unwatched).is_some();
+    let session = open();
+    session.wait_loaded();
+    let snapshot = wait_until(&session, |s| done(s, "3"));
+    assert!(!outdated(&snapshot));
+    std::fs::write(&log, "three").unwrap();
+    let snapshot = wait_until(&session, outdated);
+    assert!(done(&snapshot, "3"));
+    // With what it is computed from, which is outdated too.
+    let id = snapshot
+        .graph
+        .nodes()
+        .iter()
+        .find(|n| n.name == "length")
+        .unwrap()
+        .id;
+    session.recompute(NodeAction {
+        graph_version: snapshot.graph_version,
+        node: id,
+    });
+    let snapshot = wait_until(&session, |s| done(s, "5"));
+    assert!(!outdated(&snapshot));
+    session.close();
+    // Nor is what is stored used once the file changed.
+    std::fs::write(&log, "seventh").unwrap();
+    let session = open();
+    session.wait_loaded();
+    wait_until(&session, |s| done(s, "7"));
+}
+
+#[test]
 fn what_follows_a_node_tracked_by_value_is_kept_while_that_returns_the_same() {
     const SOURCE: &str = "import pathlib\nimport plexure\n\nHERE = pathlib.Path(__file__).parent\n\n\
         def note(name):\n    with open(HERE / 'calls', 'a') as file:\n        \

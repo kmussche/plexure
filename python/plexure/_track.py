@@ -6,9 +6,15 @@ import sys
 import threading
 from pathlib import Path
 
-# What the node a thread computes says it reads, as `files`: by absolute path, what
-# told each file apart when it said so first. Set by the worker for each run.
+# What the node a thread computes says it reads, as `files`: those which are watched and
+# those which are not, each by absolute path with what told the file apart when it said
+# so first. Set by the worker for each run (`new_files`).
 current = threading.local()
+
+
+def new_files() -> dict[str, dict[str, str | None]]:
+    """As ``Files`` in ``plexure-core/src/protocol.rs``."""
+    return {"watched": {}, "unwatched": {}}
 
 
 def stamp(path: str) -> str | None:
@@ -27,7 +33,7 @@ def stamp(path: str) -> str | None:
     return None
 
 
-def track_file(path: str | os.PathLike[str]) -> Path:
+def track_file(path: str | os.PathLike[str], *, watch: bool = True) -> Path:
     """Says that the node being computed reads the file at ``path``, and returns the
     path: ``pl.read_csv(plexure.track_file("rates.csv"))``.
 
@@ -37,6 +43,11 @@ def track_file(path: str | os.PathLike[str]) -> Path:
     not there may be named too: the node is computed again once it is. Of a
     directory, only that entries are added or removed is seen, not that files in it
     change.
+
+    With ``watch=False`` a change computes nothing by itself: results stay, marked as
+    outdated, until "Recompute" or anything else computes them again. What is kept is
+    still not used once the file changed. That is for a file which is written to all
+    the time, such as a log, or a node which takes long.
 
     A file the user is to choose is a ``Parameter[pathlib.Path]()`` instead, which
     Plexure looks at without being told. Relative paths are relative to where
@@ -49,6 +60,12 @@ def track_file(path: str | os.PathLike[str]) -> Path:
     # In a browser, there are none of the user's files.
     if files is not None and sys.platform != "emscripten":
         absolute = os.path.abspath(os.fspath(path))
-        if absolute not in files:
-            files[absolute] = stamp(absolute)
+        watched, unwatched = files["watched"], files["unwatched"]
+        if absolute not in watched:
+            found = unwatched[absolute] if absolute in unwatched else stamp(absolute)
+            if watch:
+                unwatched.pop(absolute, None)
+                watched[absolute] = found
+            else:
+                unwatched[absolute] = found
     return Path(path)

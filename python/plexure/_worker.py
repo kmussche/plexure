@@ -2515,7 +2515,7 @@ class Worker:
         _logging.node.name = self.names[node]
         _logging.node.run = run
         _display.current.displays = displays
-        _track.current.files = files = {}
+        _track.current.files = files = _track.new_files()
         canceller = self.cancellers.get(run)
         try:
             try:
@@ -2591,7 +2591,7 @@ class Worker:
                 return
             output, table, images, tree = self.describe(node, result)
             self.add_digest(node, result, output)
-            if files:
+            if any(files.values()):
                 output["files"] = files
             _restore_backend_variable()
             # Last, so that nothing is written for a run which fails.
@@ -2607,7 +2607,7 @@ class Worker:
         except BaseException as error:
             if not cancelled():
                 failure = _failure(error)
-                if files:
+                if any(files.values()):
                     failure["files"] = files
                 self.send({"event": "failed", "run": run, "failure": failure})
             return

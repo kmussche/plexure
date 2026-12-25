@@ -38,6 +38,7 @@ While a set is underway, this file has its table. The set underway makes reloadi
 | 06 | [persist with version="auto"](06-persist-auto-version.md) | L | 03, 04 | done |
 | 07 | [Files a node names itself](07-track-file.md) | M | 04–06 | done |
 | 08 | [Nodes tracked by value](08-tracked-by-value.md) | L | 07 | done |
+| 09 | [Files which are not watched](09-unwatched-files.md) | M | 07 | done |
 
 Status is one of `ready`, `done`, `hold` (do not start). The set is built on one branch,
 `feat/plans-NAME`, with one pull request; its number goes here when it is opened. The

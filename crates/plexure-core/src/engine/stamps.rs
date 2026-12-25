@@ -3,7 +3,7 @@
 // looked at. The engine does not
 // read the disk itself; it is given something which does.
 
-use crate::protocol::Files;
+use crate::protocol::{FileStates, Files};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -38,7 +38,7 @@ pub(super) struct Stamps {
     during_runs: BTreeMap<String, u32>,
     /// Of an engine which cannot look at the disk: what another says of the files
     /// the results it takes were computed from.
-    followed: Files,
+    followed: FileStates,
 }
 
 impl Stamps {
@@ -53,7 +53,7 @@ impl Stamps {
     }
 
     /// The stamp of what is at `path`, which is looked at again from now on.
-    fn now(&self, path: &str) -> Option<String> {
+    pub(super) fn now(&self, path: &str) -> Option<String> {
         let source = self.source.as_ref()?;
         let mut known = self.known.borrow_mut();
         if let Some(stamp) = known.get(path) {
@@ -66,11 +66,11 @@ impl Stamps {
 
     /// Whether `files` are as they were: what was computed from them holds.
     pub(super) fn hold(&self, files: &Files) -> bool {
-        self.changed_of(files).is_empty()
+        self.changed_of(&files.watched).is_empty() && self.changed_of(&files.unwatched).is_empty()
     }
 
     /// Those of `files` which are not as they were.
-    pub(super) fn changed_of(&self, files: &Files) -> Vec<String> {
+    pub(super) fn changed_of(&self, files: &FileStates) -> Vec<String> {
         let changed = |(path, stamp): (&String, &Option<String>)| {
             let same = match self.source {
                 Some(_) => self.now(path) == *stamp,
@@ -81,8 +81,25 @@ impl Stamps {
         files.iter().filter_map(changed).collect()
     }
 
+    /// Adds what `from` was computed from to what `into` was. Of a file they saw
+    /// differently it says what does not hold, if either does not.
+    pub(super) fn merge(&self, into: &mut Files, from: &Files) {
+        let maps = [
+            (&mut into.watched, &from.watched),
+            (&mut into.unwatched, &from.unwatched),
+        ];
+        for (into, from) in maps {
+            for (path, stamp) in from {
+                let one = FileStates::from([(path.clone(), stamp.clone())]);
+                if !into.contains_key(path) || !self.changed_of(&one).is_empty() {
+                    into.extend(one);
+                }
+            }
+        }
+    }
+
     /// Takes what another engine says of files.
-    pub(super) fn follow(&mut self, files: Files) {
+    pub(super) fn follow(&mut self, files: FileStates) {
         self.followed = files;
     }
 

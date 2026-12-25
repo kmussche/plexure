@@ -137,7 +137,22 @@ struct Worker {
     trees: BTreeSet<RunId>,
 }
 
+/// A file `solve` reads without having it watched; how often it was written.
+#[derive(Clone, Debug)]
+struct Log(Arc<std::sync::atomic::AtomicU32>);
+
+impl FileStamps for Log {
+    fn stamp(&self, _: &str) -> Option<String> {
+        Some(
+            self.0
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .to_string(),
+        )
+    }
+}
+
 struct World {
+    file: Option<Log>,
     driver: Driver<()>,
     contexts: ClientContexts,
     graph: Graph,
@@ -173,6 +188,7 @@ impl World {
         }
         engine.set_graph(graph.clone());
         let mut world = Self {
+            file: None,
             driver: Driver::new(engine),
             contexts: ClientContexts::default(),
             graph,
@@ -365,7 +381,14 @@ impl World {
             _ => Digest::Of(text.clone()),
         });
         let digest = digest.map(Box::new);
+        let mut files = Files::new();
+        if let Some(file) = &self.file
+            && self.graph.nodes()[node].name == "solve"
+        {
+            files.unwatched.insert("/log".into(), file.stamp("/log"));
+        }
         Output {
+            files,
             digest,
             ..output(&text)
         }
@@ -375,8 +398,24 @@ impl World {
     /// in the same context, wherever it was found.
     fn check_results(&self) {
         let engine = self.driver.engine();
+        let now = engine.unwatched_files();
         for context in engine.contexts.ids() {
             for node in engine.chosen.graph(context).nodes() {
+                // What takes an outdated result is outdated.
+                let state = |node| engine.instances.state_in(context, node);
+                let done = matches!(state(node.id), NodeState::Done { .. });
+                for (from, taken) in engine.taken_from(context, node.id) {
+                    let taken = engine.instances.state_in(from, taken);
+                    assert!(
+                        !done
+                            || node.confirm
+                            || taken.outdated(&now).is_none()
+                            || state(node.id).outdated(&now).is_some(),
+                        "`{}` in context {context} is not outdated\n{:#?}",
+                        node.name,
+                        self.log
+                    );
+                }
                 let NodeState::Done { run, .. } = engine.instances.state_in(context, node.id)
                 else {
                     continue;
@@ -562,6 +601,14 @@ impl World {
     }
 
     fn step_basic(&mut self) {
+        if let Some(file) = self.file.clone()
+            && self.dice.below(10) == 0
+        {
+            self.note("the file is written");
+            file.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.driver.engine_mut().check_files();
+            self.flush();
+        }
         match self.dice.below(16) {
             14 | 15 => {
                 // Debug display, in any context there is (the session's own and
@@ -731,6 +778,17 @@ fn explore_tracked(seeds: std::ops::Range<u64>, steps: usize, loss: usize, cap: 
     }
 }
 
+/// With a file which is not watched.
+fn explore_unwatched(seeds: std::ops::Range<u64>, steps: usize, loss: usize) {
+    for seed in seeds {
+        let mut world = World::new(seed, true, loss, usize::MAX);
+        let file = Log(Default::default());
+        world.engine().set_file_stamps(Box::new(file.clone()));
+        world.file = Some(file);
+        explore_world(world, steps);
+    }
+}
+
 fn explore_world(mut world: World, steps: usize) {
         for _ in 0..steps {
             world.step();
@@ -779,6 +837,12 @@ fn computation_settles_with_nodes_tracked_by_value() {
 fn computation_settles_with_nodes_tracked_by_value_and_things_lost() {
     explore_tracked(12_000..12_100, 60, 8, usize::MAX);
     explore_tracked(13_000..13_060, 80, 8, 1);
+}
+
+#[test]
+fn computation_settles_with_results_of_a_file_which_is_not_watched() {
+    explore_unwatched(0..50, 120, 0);
+    explore_unwatched(1000..1020, 120, 10);
 }
 
 #[test]

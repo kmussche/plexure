@@ -261,7 +261,10 @@ impl Follower {
             .driver
             .engine_mut()
             .follow_digests(&server.storing.digests);
-        following.driver.engine_mut().follow_files(&server.nodes);
+        following
+            .driver
+            .engine_mut()
+            .follow_files(&server.nodes, &server.unwatched);
         following
             .driver
             .engine_mut()

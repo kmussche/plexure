@@ -3222,6 +3222,7 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
         displays: shown.engine().displays(),
         nodes: shown.engine().node_states().to_vec(),
         cached: shown.engine().cached(),
+        unwatched: shown.engine().unwatched_files(),
         flushes: shown.engine().flushes().clone(),
         storing: Storing {
             database: shown.database.as_ref().map(|p| p.display().to_string()),

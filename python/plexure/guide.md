@@ -866,6 +866,11 @@ inputs, it returns the same. Say so where that is not so.
   It may be missing (the node runs again once it is there), or be a directory, of which
   only added and removed entries are seen. Call it from the function itself, not from a
   thread or process it starts.
+- If that file **changes all the time** (a log), or the node takes long, use
+  `track_file(path, watch=False)`: a change then computes nothing by itself. The result
+  stays and is marked as outdated, with all computed from it, until you press 🔄
+  Recompute, which also computes what is outdated upstream. Kept results from before the
+  change are not used again.
 - A node which would return something else another time, because it asks a server, reads
   the clock or draws random numbers, is marked `@node(pure=False)`. (With a seed which
   is a parameter, random numbers are predictable.)

@@ -259,6 +259,10 @@ pub struct Snapshot {
     /// Idle nodes whose result for the current values is kept in memory.
     #[serde(default)]
     pub cached: std::collections::BTreeSet<NodeId>,
+    /// How the files are now which results were computed from and which are not
+    /// watched: see [`NodeState::outdated`], of the states of any context.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unwatched: crate::protocol::FileStates,
     pub running: Vec<Run>,
     /// The calls waiting to be confirmed, those for inputs overriding
     /// parameters among them.

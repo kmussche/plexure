@@ -2048,6 +2048,15 @@ part of what its result is kept by:
   again when it is. Of a directory, only that entries are added, removed or replaced is
   seen. A `confirm` node does not act again for them, and what it returns has none. Only
   the thread which calls the function is listened to. In a browser the call does nothing.
+- **`plexure.track_file(path, watch=False)`** names a file whose changes compute nothing
+  by themselves, such as a log which is written to all the time, or one read by a node
+  which takes long. What is kept is used only while the file is the same, as above. A
+  result which is shown stays when the file changes, and is marked as outdated, as is
+  everything computed from it: "Recompute" of the node is highlighted in the outputs and
+  tabs, its menu and `plexure show` have a warning naming the files. Recompute of an
+  outdated result also computes what is outdated upstream of it. A change during the run
+  does not repeat it. A file which a node, or one upstream, also names without
+  `watch=False` is watched for that node. Files of parameters are always watched.
 - **A file which keeps changing** while what reads it is computed (a node writing the
   file it takes or names) computes it again twice, then no more; the node has a warning.
 - **`@node(pure=False)`** says the result does not follow from what the node takes:

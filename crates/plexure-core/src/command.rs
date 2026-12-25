@@ -961,7 +961,13 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
             inputs: inputs(graph, node.id),
             returns: node.returns.clone(),
             status: status(node.id),
-            warning: snapshot.storing.warnings.get(&node.id).cloned(),
+            warning: {
+                let state = snapshot.nodes.get(node.id.0);
+                let outdated = state.and_then(|s| s.outdated(&snapshot.unwatched));
+                let said = snapshot.storing.warnings.get(&node.id).cloned();
+                let said: Vec<String> = said.into_iter().chain(outdated).collect();
+                (!said.is_empty()).then(|| said.join("\n"))
+            },
             persistence_off: snapshot.storing.disabled.get(&node.id).cloned(),
             out_of_date: snapshot.storing.resettable.get(&node.id).copied(),
             notes: plugin_notes(snapshot, node.id),

@@ -288,7 +288,10 @@ fn files_behind_it_do_not_count_downstream() {
     let mut e = started(builder());
     e.set_file_stamps(Box::new(Nothing));
     let (run, _) = runs(&mut e)[0];
-    let files = Files::from([("/f".into(), None)]);
+    let files = Files {
+        watched: [("/f".into(), None)].into(),
+        ..Files::new()
+    };
     e.done(
         run,
         Output {

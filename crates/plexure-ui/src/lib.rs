@@ -1670,10 +1670,7 @@ impl PlexureApp {
             let mut button = egui::Button::new("⟳ Reload");
             let needed = self.reload_needed();
             if needed {
-                let color = ui.visuals().warn_fg_color;
-                button = button
-                    .fill(highlight::tint(color))
-                    .stroke(egui::Stroke::new(1.5, color));
+                button = live_view::highlighted(ui, button);
             }
             let mut reload = ui.add_enabled(can_reload, button);
             if needed {

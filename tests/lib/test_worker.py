@@ -3640,7 +3640,10 @@ def reads() -> str:
     text = path.read_text()
     path.write_text(text + "more")
     # What it was when it was first read.
-    plexure.track_file(path)
+    plexure.track_file(path, watch=False)
+    plexure.track_file(HERE / "log", watch=False)
+    plexure.track_file(HERE / "both", watch=False)
+    plexure.track_file(HERE / "both")
     return text
 
 @node()
@@ -3664,12 +3667,19 @@ def test_a_run_says_which_files_it_read(start):
     before = data.stat()
     folder = here.stat()
     assert run(worker, 0, 1)["files"] == {
-        str(here / "missing"): None,
-        str(here): f"dir:{folder.st_mtime_ns}",
-        str(data): f"{before.st_mtime_ns}:4",
+        "watched": {
+            str(here / "missing"): None,
+            str(here): f"dir:{folder.st_mtime_ns}",
+            str(data): f"{before.st_mtime_ns}:4",
+            str(here / "both"): None,
+        },
+        "unwatched": {str(here / "log"): None},
     }
     send(worker, op="run", run=2, node=1, args=[])
     event = receive(worker)
     assert event["event"] == "failed"
-    assert event["failure"]["files"] == {str(here / "missing"): None}
+    assert event["failure"]["files"] == {
+        "watched": {str(here / "missing"): None},
+        "unwatched": {},
+    }
     assert "files" not in run(worker, 2, 3)

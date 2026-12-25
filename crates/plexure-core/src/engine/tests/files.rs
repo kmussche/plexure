@@ -1,10 +1,11 @@
 //! Files which runs say they read (`plexure.track_file`).
 
 use super::*;
+use crate::protocol::FileStates;
 
 /// The disk: what there is at each path.
 #[derive(Clone, Debug, Default)]
-struct Disk(Arc<Mutex<Files>>);
+struct Disk(Arc<Mutex<FileStates>>);
 
 impl Disk {
     fn write(&self, stamp: &str) {
@@ -14,9 +15,18 @@ impl Disk {
 
     /// What a run says which reads the file now.
     fn read(&self) -> Files {
-        let files = self.0.lock().unwrap();
-        let stamp = files.get("/f").cloned().flatten();
-        Files::from([("/f".into(), stamp)])
+        Files {
+            watched: [("/f".into(), self.stamp("/f"))].into(),
+            ..Files::new()
+        }
+    }
+
+    /// Likewise, saying that the file is not to be watched.
+    fn glance(&self) -> Files {
+        Files {
+            unwatched: self.read().watched,
+            ..Files::new()
+        }
     }
 }
 
@@ -238,12 +248,147 @@ fn rows_of_an_automatic_version_say_their_files_and_others_do_not() {
 #[test]
 fn a_browser_goes_by_what_the_server_says_of_files() {
     let stamps = stamps::Stamps::default();
-    let read = Files::from([("/f".into(), Some("1".into()))]);
+    let one = FileStates::from([("/f".into(), Some("1".into()))]);
+    let read = Files {
+        watched: one.clone(),
+        ..Files::new()
+    };
     assert!(stamps.hold(&Files::new()));
     assert!(!stamps.hold(&read));
     let mut stamps = stamps;
-    stamps.follow(read.clone());
+    stamps.follow(one);
     assert!(stamps.hold(&read));
-    stamps.follow(Files::from([("/f".into(), Some("2".into()))]));
+    stamps.follow(FileStates::from([("/f".into(), Some("2".into()))]));
     assert!(!stamps.hold(&read));
+}
+
+/// Computes both nodes, the first one reading the file, which is not watched.
+fn compute_unwatched(e: &mut Engine, disk: &Disk) {
+    let first = runs(e);
+    assert_eq!(first[0].1, 0);
+    let files = disk.glance();
+    let output = Output {
+        files,
+        ..output("first")
+    };
+    e.done(first[0].0, output);
+    let second = runs(e);
+    assert_eq!(second[0].1, 1);
+    e.done(second[0].0, self::output("second"));
+}
+
+/// Which nodes have a result said to be outdated.
+fn outdated(e: &Engine) -> Vec<bool> {
+    let now = e.unwatched_files();
+    let states = e.node_states().iter();
+    states.map(|s| s.outdated(&now).is_some()).collect()
+}
+
+#[test]
+fn an_unwatched_file_makes_results_outdated_and_starts_nothing() {
+    let disk = Disk::default();
+    disk.write("1");
+    let mut e = of(chain(Some(0), true), &disk);
+    set(&mut e, "1");
+    compute_unwatched(&mut e, &disk);
+    assert_eq!(outdated(&e), [false, false]);
+
+    disk.write("2");
+    assert!(e.check_files());
+    assert!(runs(&mut e).is_empty());
+    assert!(results(&e).iter().all(Option::is_some));
+    assert_eq!(outdated(&e), [true, true]);
+    // Outdated only once: there is nothing new to show.
+    disk.write("3");
+    assert!(!e.check_files());
+
+    // What is kept is not used again.
+    set(&mut e, "2");
+    compute_unwatched(&mut e, &disk);
+    assert_eq!(outdated(&e), [false, false]);
+    set(&mut e, "1");
+    compute_unwatched(&mut e, &disk);
+    // While it is, as long as the file is as it was.
+    set(&mut e, "2");
+    assert!(runs(&mut e).is_empty());
+    assert!(results(&e).iter().flatten().all(|r| r.0 == Origin::Cache));
+}
+
+#[test]
+fn recomputing_an_outdated_result_computes_what_is_outdated_upstream_too() {
+    let disk = Disk::default();
+    disk.write("1");
+    let mut e = of(chain(Some(0), true), &disk);
+    set(&mut e, "1");
+    compute_unwatched(&mut e, &disk);
+    // Upstream of it nothing is outdated.
+    e.recompute(NodeId(1));
+    let run = runs(&mut e);
+    assert_eq!((run.len(), run[0].1), (1, 1));
+    e.done(run[0].0, output("second"));
+
+    disk.write("2");
+    e.check_files();
+    e.recompute(NodeId(1));
+    compute_unwatched(&mut e, &disk);
+    assert_eq!(outdated(&e), [false, false]);
+}
+
+#[test]
+fn a_run_during_which_an_unwatched_file_changed_is_not_repeated() {
+    let disk = Disk::default();
+    disk.write("1");
+    let mut e = of(chain(Some(0), false), &disk);
+    set(&mut e, "1");
+    let run = runs(&mut e)[0].0;
+    let read = Output {
+        files: disk.glance(),
+        ..output("first")
+    };
+    disk.write("2");
+    e.check_files();
+    e.done(run, read);
+    assert!(results(&e)[0].is_some());
+    assert_eq!(outdated(&e), [true, false]);
+    assert!(e.warnings().is_empty());
+}
+
+#[test]
+fn a_file_one_node_watches_and_another_does_not_is_watched_for_what_takes_both() {
+    let disk = Disk::default();
+    disk.write("1");
+    let mut e = of(chain(Some(0), false), &disk);
+    set(&mut e, "1");
+    let run = runs(&mut e)[0].0;
+    let read = Output {
+        files: disk.glance(),
+        ..output("first")
+    };
+    e.done(run, read);
+    let run = runs(&mut e)[0].0;
+    e.done(run, reading(&disk, "second"));
+    disk.write("2");
+    assert!(e.check_files());
+    // Only the one which watches it, of what the other one had.
+    let again = runs(&mut e);
+    assert_eq!((again.len(), again[0].1), (1, 1));
+    e.done(again[0].0, reading(&disk, "second"));
+    assert_eq!(outdated(&e), [true, true]);
+    assert!(!e.check_files());
+}
+
+#[test]
+fn of_stamps_of_one_file_the_one_which_does_not_hold_is_kept() {
+    let disk = Disk::default();
+    disk.write("1");
+    let old = disk.glance();
+    disk.write("2");
+    let new = disk.glance();
+    let mut stamps = stamps::Stamps::default();
+    stamps.set_source(Box::new(disk));
+    for (first, second) in [(&old, &new), (&new, &old)] {
+        let mut files = first.clone();
+        stamps.merge(&mut files, second);
+        assert_eq!(files, old);
+    }
 }

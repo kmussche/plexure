@@ -409,6 +409,13 @@ impl PlexureApp {
         }
     }
 
+    /// Why the result of a node in a context of the app is outdated, if a file which
+    /// is not watched changed since.
+    pub(crate) fn outdated_in(&self, id: NodeId, context: Option<ContextId>) -> Option<String> {
+        self.state_in(id, context)?
+            .outdated(&self.snapshot.unwatched)
+    }
+
     /// The parameters as a context of the app (or a scope) has them, `None` for
     /// the main scope; those of that until the session made it.
     pub(crate) fn params_in(&self, context: Option<ContextId>) -> &[Param] {
@@ -1196,12 +1203,18 @@ fn actions(
         )
     );
     let enabled = computable && app.connected();
-    let button = ui.add_enabled(enabled, egui::Button::new(icons::RECOMPUTE).small());
+    let outdated = app.outdated_in(id, Some(shown));
+    let mut button = egui::Button::new(icons::RECOMPUTE).small();
+    if outdated.is_some() {
+        button = crate::live_view::highlighted(ui, button);
+    }
+    let button = ui.add_enabled(enabled, button);
     button.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("recompute in {name}"))
     });
     let hint = "Recompute: with the values this tab shows, and what depends on it, \
                 without using stored results";
+    let hint = outdated.unwrap_or_else(|| hint.to_owned());
     if button.on_hover_text(hint).clicked() {
         action = Some(UiAction::Recompute { node: id, context });
     }

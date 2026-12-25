@@ -244,10 +244,43 @@ pub enum Request {
     Diagnose { id: u64 },
 }
 
-/// The files and directories a run said it reads (`plexure.track_file`), by their
-/// absolute paths, with what told each apart when it said so: see
-/// [`crate::FileStamps`]. `None` where there was nothing.
-pub type Files = BTreeMap<String, Option<String>>;
+/// What told files apart when they were looked at, by absolute path (see
+/// [`crate::FileStamps`]); `None` where nothing was.
+pub type FileStates = BTreeMap<String, Option<String>>;
+
+/// The files something was computed from. It holds while all are as they were.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Files {
+    /// A change of these computes it again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub watched: FileStates,
+    /// A change of these only makes it outdated (`track_file(path, watch=False)`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unwatched: FileStates,
+}
+
+impl Files {
+    pub const fn new() -> Self {
+        Self {
+            watched: BTreeMap::new(),
+            unwatched: BTreeMap::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.watched.is_empty() && self.unwatched.is_empty()
+    }
+
+    /// The unwatched ones which are not as `now` says they are.
+    pub fn changed_unwatched<'a>(&'a self, now: &FileStates) -> Vec<&'a str> {
+        let changed = |(path, stamp): &(&String, &Option<String>)| {
+            now.get(*path).is_some_and(|now| now != *stamp)
+        };
+        let files = self.unwatched.iter().filter(changed);
+        files.map(|(path, _)| path.as_str()).collect()
+    }
+}
 
 /// What tells a result apart from others: two of the same digest are the same.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
