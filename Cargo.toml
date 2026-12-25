@@ -21,3 +21,11 @@ plexure-ui = { path = "crates/plexure-ui", default-features = false }
 plexure-ext = { path = "crates/plexure-ext", default-features = false }
 plexure-gstreamer = { path = "crates/plexure-gstreamer", default-features = false }
 plexure-imgui = { path = "crates/plexure-imgui", default-features = false }
+
+# Less debug info keeps `target/` smaller: backtraces keep their line
+# numbers in our crates, dependencies have none.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
